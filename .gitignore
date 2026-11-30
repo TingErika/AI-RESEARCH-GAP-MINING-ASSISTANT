@@ -1,0 +1,10 @@
+# 依赖包和临时文件不进版本库
+node_modules/
+*.local.json
+*.log
+.DS_Store
+Thumbs.db
+
+# 开发自测、测试运行时留下的浏览器配置、下载和截图
+.chrome-profile/
+tools/selfcheck/out/
