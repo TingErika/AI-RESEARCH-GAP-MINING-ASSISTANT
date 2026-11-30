@@ -1,7 +1,10 @@
-/* 浏览器自测的场景：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍。
-   run.js 调用 run(page, env)；env = { url, samples, fixtures, check, shot helpers }。 */
+/* 浏览器自测的场景：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+   外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
+   run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const READY = "window.fgm && window.fgm.ready";
 const st = page => page.eval("window.fgm.getState()");
@@ -24,6 +27,22 @@ async function waitSaved(page, ms = 10000) {
   return page.waitFor(() => window.fgm.getState().savePending === false, ms, 100);
 }
 const byCode = (state, code) => state.files.find(f => new RegExp("^" + code + "[^0-9]").test(f.name));
+
+/* 页面文字里的开发口吻（测试报告缺陷 4）：把 frame.js、placeholder.js 的注释去掉以后，看还有没有「开发步」；
+   hints 是 frame.js 里 footState 各步「下一步」旁边的话（第 3 至 7 步那 5 条是纯字符串） */
+function devWordsInSources() {
+  const ui = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "web", "app", "ui");
+  const strip = src => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const bad = [];
+  let frame = "";
+  for (const name of ["frame.js", "placeholder.js"]) {
+    const src = fs.readFileSync(path.join(ui, name), "utf8");
+    if (name === "frame.js") frame = src;
+    if (has(strip(src), "开发步")) bad.push(name);
+  }
+  const hints = Array.from(frame.matchAll(/return \[true, "下一步", false, "([^"]*)"\]/g)).map(m => m[1]);
+  return { bad, hints };
+}
 
 export async function run(page, env) {
   const { check, url, samples, fixtures, browser } = env;
@@ -164,8 +183,10 @@ export async function run(page, env) {
   await page.wait(300);
   const t0 = Date.now();
   await page.files("#fileIn", samples);
+  /* v0.2 起先给每个文件算指纹、去重（P4 ②③），算完才一起进清单：等到清单里有 58 条再看 */
+  const listed58 = await page.waitFor("window.fgm.getState().files.length === 58", 60000, 50);
   s = await st(page);
-  check("58 篇加进来，先都是「检查中」", s.files.length === 58 && s.checking > 0, s.files.length + " 篇，检查中 " + s.checking);
+  check("58 篇加进来（先算指纹去重，再一起进清单），先都是「检查中」", listed58 && s.files.length === 58 && s.checking > 0, s.files.length + " 篇，检查中 " + s.checking);
   await page.shot("09-upload-58-checking.png");
   await waitCheckingDone(page, 300000);
   const parseSec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -267,6 +288,31 @@ export async function run(page, env) {
   await page.shotRect("#reader", "20-reader-W05-p157.png");
   await page.click("#readerClose");
 
+  /* ================= E2. 浏览器进程被强行结束，马上重开（测试报告缺陷 1；04 的 P14 方案一、ER43、P45） ================= */
+  /* 窗口锁（fgm.tab.v1）每 2 秒记一次；强行结束收不到 pagehide，锁留着。v0.1 靠「锁 6 秒没更新才算不在」，所以 6 秒内重开就被当成第二个窗口。
+     v0.2 起新窗口先问一声（BroadcastChannel），没人应答就不算。这里真的 kill 进程，用同一个配置目录重开 */
+  await waitSaved(page);
+  const lockBefore = await page.eval("JSON.parse(localStorage.getItem('fgm.tab.v1') || 'null')");
+  const lockAgeAtKill = lockBefore ? Date.now() - lockBefore.ts : -1;
+  const killedAt = Date.now();
+  await browser.kill();
+  await browser.relaunch();
+  const tl = (await (await fetch("http://127.0.0.1:" + browser.port + "/json/list")).json()).filter(t => t.type === "page");
+  page = await browser.page();
+  const reopenMs = Date.now() - killedAt;
+  await page.goto(URL_MOCK, 800);
+  await page.waitFor(READY, 20000);
+  const readyMs = Date.now() - killedAt;
+  /* 新页面导航开始的时刻（performance.timeOrigin）减去锁的时间 = 页面起来时锁有多旧；不到 6000 毫秒，按 v0.1 的办法会被当成第二个窗口 */
+  const ageAtLoad = await page.eval("Math.round(performance.timeOrigin)") - (lockBefore ? lockBefore.ts : 0);
+  s = await st(page);
+  check("强行结束以后重开的浏览器里只有 1 个标签页（about:blank），没有自动恢复上一次的页面", tl.length === 1 && tl[0].url === "about:blank", tl.map(t => t.url).join(","));
+  check("浏览器进程被强行结束后 " + (reopenMs / 1000).toFixed(1) + " 秒内重开（页面起来用了 " + (readyMs / 1000).toFixed(1) + " 秒；锁在 kill 时 " + lockAgeAtKill + " 毫秒旧、页面载入时 " + ageAtLoad + " 毫秒旧，不到 6000）：不是只能看的，58 条都在、还在第 2 步，提示「页面被重新加载过」",
+    !!lockBefore && reopenMs < 3000 && ageAtLoad < 6000 && s.readOnly === false && s.files.length === 58 && s.checking === 0 && s.step === 2 && (await toasts(page)).some(t => has(t, "页面被重新加载过")) && !has(await text(page, "#topMsg"), READONLY),
+    "readOnly=" + s.readOnly + " files=" + s.files.length + " step=" + s.step + " toasts=" + (await toasts(page)).join(" / "));
+  await page.shot("19b-crash-quick-reopen.png");
+  check("重开的窗口能改：取消勾选一篇生效", await (async () => { const f = (await st(page)).files[0]; await page.check('tr[data-file="' + f.id + '"] input[type=checkbox]', false); const ok = (await st(page)).files[0].checked === false; await page.check('tr[data-file="' + f.id + '"] input[type=checkbox]', true); return ok; })());
+
   /* ================= F. 关闭后重开 ================= */
   await waitSaved(page);
   await browser.closePage(page);
@@ -299,6 +345,15 @@ export async function run(page, env) {
   await pageB.eval("window.fgm.addFiles([{name: 'x.pdf', size: 100, file: new File([new Uint8Array(10)], 'x.pdf')}])");
   await pageB.wait(300);
   check("后开的窗口用程序接口加文件也被拦住", (await st(pageB)).files.length === 2 && (await toasts(pageB)).some(t => has(t, READONLY)));
+  /* 测试报告缺陷 2（ER43「不能改任何东西」）：只能看的窗口里真实点一下勾选框，状态不变，勾选框的样子也不能变（v0.1 会变成没勾） */
+  const chkSel = 'input[data-bind="chk"][data-id="' + sb.files[0].id + '"]';
+  const nChk = (await toasts(pageB)).length;
+  await pageB.click(chkSel);
+  await pageB.wait(250);
+  const visualChk = await pageB.eval("(document.querySelector(" + JSON.stringify(chkSel) + ") || {}).checked");
+  const stateChk = (await st(pageB)).files[0].checked;
+  check("只能看的窗口里点勾选框：提示同一句、状态不变，勾选框的样子也不变（还是勾着）", visualChk === true && stateChk === true && (await toasts(pageB)).slice(nChk).some(t => has(t, READONLY)), "样子=" + visualChk + " 状态=" + stateChk);
+  await pageB.shot("22b-second-window-checkbox-unchanged.png");
   await pageB.click('tr[data-file="' + sb.files[0].id + '"] [data-act="see"]');
   check("后开的窗口可以查看原文", await pageB.waitFor("!!document.querySelector('#pageView canvas')", 30000));
   await pageB.shot("22-second-window-readonly.png");
@@ -334,7 +389,13 @@ export async function run(page, env) {
   await page.click('[data-act="start"]');
   s = await st(page);
   const ph = await text(page, "#step3");
-  check("点「开始分析」进第 3 屏：占位，写明「这一步还没有做」和属于第几开发步；「下一步」不可点", s.step === 3 && s.maxStep === 3 && has(ph, "这一步还没有做") && has(ph, "第 3 步") && s.foot[2] === false, ph.slice(0, 60));
+  /* 测试报告缺陷 4（04 的 4.1、AC45）：「下一步」旁边写还差什么，页面上没有「开发步」这类词 */
+  check("点「开始分析」进第 3 屏：占位，写「这一步还没有做」；「下一步」不可点，旁边写「还差：…」；第 3 屏里没有「开发步」", s.step === 3 && s.maxStep === 3 && has(ph, "这一步还没有做") && !has(ph, "开发步") && s.foot[2] === false && has(s.foot[3], "还差") && !has(s.foot[3], "开发步"), ph.slice(0, 80) + " | " + s.foot[3]);
+  /* 第 4 至 7 屏现在走不到（步骤条不能点）：把 renderPlaceholder 拿出来，给它一个假状态直接画，看文字 */
+  const phAll = await page.eval("(async function(){ var m = await import('/app/ui/placeholder.js'); return [4,5,6,7].map(function(n){ return m.renderPlaceholder({ S: { started: true, files: [] } }, n); }); })()");
+  check("第 4 至 7 屏的占位文字：都写「这一步还没有做」，没有「开发步」这类字", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
+  const srcScan = devWordsInSources();
+  check("frame.js、placeholder.js 去掉注释以后没有「开发步」；「下一步」旁边第 3 至 7 步的 5 条话都以「还差」开头", srcScan.bad.length === 0 && srcScan.hints.length === 5 && srcScan.hints.every(h => /^还差/.test(h)), JSON.stringify(srcScan));
   check("第 4 至 7 步在步骤条上还不能点", await page.eval("document.querySelector('#stepper li[data-n=\"4\"]').classList.contains('done') === false && document.querySelector('#stepper li[data-n=\"4\"]').classList.contains('cur') === false"));
   await page.shot("25-step3-placeholder.png");
   await page.click('#stepper li[data-n="2"]');
@@ -360,8 +421,55 @@ export async function run(page, env) {
   await pageN.shot("26-normal-mode.png");
   await browser.closePage(pageN);
 
+  /* ================= M. 一次选 62 个（测试报告缺陷 3；04 的 P4 ②③） ================= */
+  /* 61 个内容不同的小 PDF（doc-01 至 doc-61：把 text-en.pdf 里「0123456789」换成等长的编号，字节数不变）加 1 个和 doc-01 字节相同的 doc-62。
+     要求：先按内容去重（doc-62 不算），再按文件名排序，前 60 个进清单；doc-61 不进清单也不检查；清单从头到尾不超过 60 条（v0.1 会先列 62 条再截） */
+  const manyDir = path.join(path.dirname(fixtures.textEn), "many");
+  fs.mkdirSync(manyDir, { recursive: true });
+  const basePdf = fs.readFileSync(fixtures.textEn, "latin1");
+  const many = [];
+  for (let i = 1; i <= 61; i++) {
+    const file = path.join(manyDir, "doc-" + String(i).padStart(2, "0") + ".pdf");
+    fs.writeFileSync(file, Buffer.from(basePdf.replace("0123456789", String(i).padStart(10, "0")), "latin1"));
+    many.push(file);
+  }
+  const dup62 = path.join(manyDir, "doc-62.pdf");
+  fs.writeFileSync(dup62, fs.readFileSync(many[0]));
+  many.push(dup62);
+  const pageM = await browser.newPage(URL_MOCK);
+  await pageM.waitFor(READY, 20000);
+  await pageM.click('[data-act="test"]');
+  await pageM.waitFor("window.fgm.getState().tested === true", 10000);
+  await pageM.click("#btnNext");
+  await pageM.wait(200);
+  const probe = () => pageM.eval("(function(){ var s = window.fgm.getState(); return { n: s.files.length, c: s.checking, saw61: s.files.some(function(f){ return f.name === 'doc-61.pdf'; }), toasts: Array.from(document.querySelectorAll('#toasts .toast')).map(function(t){ return t.textContent; }) }; })()");
+  const t62 = Date.now();
+  await pageM.files("#fileIn", many);
+  /* 选进去以后每 40 毫秒看一眼清单，直到检查完：记第一次看到的条数、最多到过几条、doc-61 有没有出现过、出现过哪些提示 */
+  const seen = { first: null, max: 0, saw61: false, toasts: new Set(), polls: 0 };
+  let pm = null;
+  for (let i = 0; i < 600; i++) {
+    pm = await probe();
+    seen.polls++;
+    if (pm.n && seen.first === null) seen.first = pm.n;
+    if (pm.n > seen.max) seen.max = pm.n;
+    if (pm.saw61) seen.saw61 = true;
+    pm.toasts.forEach(t => seen.toasts.add(t));
+    if (pm.n && pm.c === 0) break;
+    await pageM.wait(40);
+  }
+  const sm = await st(pageM);
+  const kpi = await pageM.eval("(document.querySelector('#step2 .kpis b') || {}).textContent");
+  check("一次选 62 个（61 个不同 + 1 个重复）：清单从一开始就是 60 条（看了 " + seen.polls + " 次：第一次 " + seen.first + " 条，最多 " + seen.max + " 条），检查完还是 60 条", sm.files.length === 60 && seen.first === 60 && seen.max === 60, JSON.stringify({ first: seen.first, max: seen.max, polls: seen.polls }) + " 最终 " + sm.files.length);
+  check("按文件名排序排在前面的 60 个进了（doc-01 至 doc-60）；doc-61 从没出现在清单里（不进也不检查），doc-62 是重复的不算", !seen.saw61 && !sm.files.some(f => f.name === "doc-61.pdf" || f.name === "doc-62.pdf") && sm.files[0].name === "doc-01.pdf" && sm.files[59].name === "doc-60.pdf", sm.files.map(f => f.name).filter(n => /^doc-(0[1-2]|59|60|61|62)\.pdf$/.test(n)).join(","));
+  check("提示「一次最多 60 篇，有 1 篇没有加入」和「有 1 个文件重复，只算了一份」；顶部「60 已加入」", Array.from(seen.toasts).some(t => has(t, "一次最多 60 篇，有 1 篇没有加入")) && Array.from(seen.toasts).some(t => has(t, "有 1 个文件重复，只算了一份")) && kpi === "60", Array.from(seen.toasts).join(" / ") + " | kpi=" + kpi);
+  check("进清单的 60 篇都检查完、都「能读出文字」、指纹 60 个各不相同；用时 " + ((Date.now() - t62) / 1000).toFixed(1) + " 秒", sm.checking === 0 && sm.files.every(f => f.status === "能读出文字" && /^[0-9a-f]{64}$/.test(f.sha256)) && new Set(sm.files.map(f => f.sha256)).size === 60, sm.files.filter(f => f.status !== "能读出文字").length + " 篇不是能读出文字");
+  await pageM.shot("27-over-60.png");
+  const errsM = pageM.errors();
+  await browser.closePage(pageM);
+
   /* ================= L. 控制台 ================= */
-  const errs = page.errors();
+  const errs = [...page.errors(), ...errsM];
   check("控制台没有报错、没有警告（" + errs.length + " 条）", errs.length === 0, errs.slice(0, 8).join(" || "));
   return { errors: errs, sweep };
 }

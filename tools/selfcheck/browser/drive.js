@@ -5,6 +5,8 @@
        browser.page()          连到当前唯一的页面（没有就新建），返回 page
        browser.newPage(url)    新开一个标签页（同一个浏览器、同一份 localStorage 和 IndexedDB），返回 page
        browser.closePage(p)    关掉一个标签页
+       browser.kill()          强行结束浏览器进程（页面收不到 pagehide），等进程退出
+       browser.relaunch()      强行结束以后用同一个配置目录再开一个（换调试端口），返回新端口
        browser.close()         关掉浏览器
      page 的方法：goto nav reload eval waitFor wait click jsClick type setSelect check files dropFolder
                    shot clip shotRect ua clearUserAgent errors logs targetId evalIn
@@ -79,44 +81,65 @@ export async function launch({ port = 9500 + Math.floor(Math.random() * 400), wi
     download: { default_directory: path.join(profileDir, "downloads"), prompt_for_download: false, directory_upgrade: true },
     profile: { default_content_setting_values: { automatic_downloads: 1 } },
   }));
-  const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + profileDir,
-    "--remote-debugging-port=" + port, "--window-size=" + width + "," + height, "--hide-scrollbars", "--disable-features=Translate", "about:blank"],
-  { stdio: ["ignore", "ignore", "pipe"] });
-  let chromeErr = "";
-  proc.stderr.on("data", d => { chromeErr += d; });
-  let browserWs = null;
-  for (let i = 0; i < 150; i++) {
-    try {
-      const v = await (await fetch("http://127.0.0.1:" + port + "/json/version")).json();
-      browserWs = v.webSocketDebuggerUrl;
-      break;
-    } catch { /* 浏览器还没起来 */ }
-    await sleep(200);
+  /* 起一个 Chrome 进程（用 profileDir 这个配置目录）并连上它的调试接口 */
+  async function start(p) {
+    const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + profileDir,
+      "--remote-debugging-port=" + p, "--window-size=" + width + "," + height, "--hide-scrollbars", "--disable-features=Translate", "about:blank"],
+    { stdio: ["ignore", "ignore", "pipe"] });
+    let chromeErr = "";
+    proc.stderr.on("data", d => { chromeErr += d; });
+    let browserWs = null;
+    for (let i = 0; i < 150; i++) {
+      try {
+        const v = await (await fetch("http://127.0.0.1:" + p + "/json/version")).json();
+        browserWs = v.webSocketDebuggerUrl;
+        break;
+      } catch { /* 浏览器还没起来 */ }
+      await sleep(200);
+    }
+    if (!browserWs) { try { proc.kill(); } catch { /* 忽略 */ } throw new Error("Chrome 没起来：" + chromeErr.slice(0, 400)); }
+    return { port: p, proc, client: await cdp(browserWs) };
   }
-  if (!browserWs) { try { proc.kill(); } catch { /* 忽略 */ } throw new Error("Chrome 没起来：" + chromeErr.slice(0, 400)); }
-  const browser = await cdp(browserWs);
+  let cur = await start(port);
 
   async function openPage(targetId) {
-    const t = (await targets(port, "page")).find(x => x.id === targetId);
+    const t = (await targets(cur.port, "page")).find(x => x.id === targetId);
     if (!t) throw new Error("找不到这个标签页：" + targetId);
     return makePage(await cdp(t.webSocketDebuggerUrl), targetId, { width, height, shotsDir });
   }
   async function newPage(url) {
-    const r = await browser.send("Target.createTarget", { url: url || "about:blank" });
+    const r = await cur.client.send("Target.createTarget", { url: url || "about:blank" });
     const p = await openPage(r.targetId);
     if (url) await p.waitFor("document.readyState === 'complete'", 15000);
     return p;
   }
+  /* 强行结束浏览器进程：和任务管理器里「结束进程」一样，页面收不到 pagehide，来不及记「已关闭」、清窗口锁。
+     等进程真的退出再返回（最多 3 秒） */
+  async function kill() {
+    const p = cur.proc;
+    const exited = new Promise(r => { if (p.exitCode !== null || p.signalCode !== null) r(); else p.once("exit", r); });
+    try { cur.client.close(); } catch { /* 已经关了 */ }
+    try { p.kill(); } catch { /* 已经退出 */ }
+    await Promise.race([exited, sleep(3000)]);
+    await sleep(150);
+  }
   return {
-    port, proc,
+    get port() { return cur.port; },
+    get proc() { return cur.proc; },
     async page() {
-      const list = await targets(port, "page");
+      const list = await targets(cur.port, "page");
       if (list.length) return openPage(list[0].id);
       return newPage("about:blank");
     },
     newPage,
-    async closePage(p) { try { await browser.send("Target.closeTarget", { targetId: p.targetId }); } catch { /* 已经关了 */ } p.close(); },
-    async close() { browser.close(); try { proc.kill(); } catch { /* 已经退出 */ } },
+    async closePage(p) { try { await cur.client.send("Target.closeTarget", { targetId: p.targetId }); } catch { /* 已经关了 */ } p.close(); },
+    kill,
+    /* 强行结束以后，用同一个配置目录（同一份 localStorage 和 IndexedDB）再开一个，换一个调试端口。返回新的端口 */
+    async relaunch(newPort = 9500 + Math.floor(Math.random() * 400)) {
+      cur = await start(newPort);
+      return cur.port;
+    },
+    async close() { cur.client.close(); try { cur.proc.kill(); } catch { /* 已经退出 */ } },
   };
 }
 

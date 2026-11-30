@@ -64,16 +64,16 @@ export function createFrame(ctx) {
         return '<li class="' + cls + '" data-act="nav" data-n="' + n + '" title="' + title + '">' + n + " " + esc(nm) + "</li>";
       }).join("");
     },
-    /* 返回 [是否显示按钮, 按钮文字, 是否可点, 提示] */
+    /* 返回 [是否显示按钮, 按钮文字, 是否可点, 提示]。提示写给使用者看：还差什么能往下走（04 的 4.1），不出现「开发步」这类词 */
     footState() {
       switch (S.step) {
         case 1: return [true, "下一步", !!S.tested, S.tested ? "" : "还差：测试连接还没成功"];
         case 2: return [S.started, "回到处理", S.started, S.started ? "处理这一步还没有做" : "点「开始分析」进入处理"];
-        case 3: return [true, "下一步", false, "处理这一步还没有做（第 3 开发步做）"];
-        case 4: return [true, "下一步", false, "确认这一步还没有做（第 4 开发步做）"];
-        case 5: return [true, "下一步", false, "看缺口这一步还没有做（第 4 开发步做）"];
-        case 6: return [true, "下一步", false, "看选题这一步还没有做（第 4 开发步做）"];
-        default: return [true, "下一步", false, "初稿和导出这一步还没有做（第 6、7 开发步做）"];
+        case 3: return [true, "下一步", false, "还差：勾选的文献还没有处理"];
+        case 4: return [true, "下一步", false, "还差：还没有确认纳入分析的文献"];
+        case 5: return [true, "下一步", false, "还差：候选选题还没有出来"];
+        case 6: return [true, "下一步", false, "还差：还没有选定选题"];
+        default: return [true, "下一步", false, "还差：初稿还没有写，结果还没有导出"];
       }
     },
     renderFoot() {
@@ -154,13 +154,14 @@ export function createFrame(ctx) {
     onBind(e) {
       const b = e.target.closest("[data-bind]");
       if (!b || b.disabled || !BIND[b.dataset.bind]) return;
-      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); return; }
+      /* 只能看的窗口：勾选框、下拉框被点了一下，样子已经变了；按状态重画这一屏，恢复原样（ER43「不能改任何东西」） */
+      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); return; }
       BIND[b.dataset.bind](b.dataset, b);
     },
     onLive(e) {
       const b = e.target.closest("[data-live]");
       if (!b || b.disabled || !LIVE[b.dataset.live]) return;
-      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); return; }
+      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); return; }
       LIVE[b.dataset.live](b.dataset, b);
     },
   };
@@ -168,7 +169,7 @@ export function createFrame(ctx) {
   frame.act("nav", ds => frame.go(+ds.n));
   frame.act("lib", () => { if ($("drawer").classList.contains("on")) $("drawer").classList.remove("on"); else { frame.renderDrawer(); $("drawer").classList.add("on"); } });
   frame.act("drawerClose", () => $("drawer").classList.remove("on"));
-  frame.act("exportTop", () => frame.toast("导出这一步还没有做（第 6 开发步做）", "warn"));
+  frame.act("exportTop", () => frame.toast("导出还没有做", "warn"));
 
   ["wizard", "modal", "drawer", "reader", "top", "noticeBar", "topMsg", "readerMax"].forEach(id => $(id).addEventListener("click", e => frame.onAct(e)));
   document.addEventListener("change", e => frame.onBind(e));

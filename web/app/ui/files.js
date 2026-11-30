@@ -1,5 +1,6 @@
-/* 文献进清单：04 的 P4 全部规则（非 PDF、篇数、重复、大小、文件夹、带密码、已损坏），
-   每个文件在本机解析（抽文字、判定读取状态），解析完一篇存一篇（文件字节、每页文字、状态进 IndexedDB）。 */
+/* 文献进清单：04 的 P4 全部规则（非 PDF、篇数、重复、大小、文件夹、带密码、已损坏）。
+   顺序：每个文件先读一遍字节算指纹 → 去掉内容重复的 → 按文件名排序，清单里放得下的进清单（最多 60 篇）→
+   只对进清单的那些在本机解析（抽文字、判定读取状态），解析完一篇存一篇（文件字节、每页文字、状态进 IndexedDB）。 */
 
 import { sha256Hex } from "../core/fingerprint.js";
 import { extractPdfText, classifyDocument, READ_STATUS, PROBLEM_TEXT } from "../core/pdf-text.js";
@@ -20,9 +21,11 @@ export function newFileSummary(x) {
 
 export function createIntake(ctx) {
   const { S, frame } = ctx;
-  let queue = Promise.resolve();
+  let prepQ = Promise.resolve();     /* 排队：算指纹、去重、截到 60 篇、进清单（快） */
+  let parseQ = Promise.resolve();    /* 排队：解析进清单的那几篇（慢，和下一批的进清单不互相等） */
 
-  /* list: [{ name, size, file }]，或者 [{ dir: true }] 表示拖进来的是文件夹 */
+  /* list: [{ name, size, file }]，或者 [{ dir: true }] 表示拖进来的是文件夹。
+     返回的 Promise 在这一批解析完以后才结束 */
   function addFiles(list) {
     if (S.readOnly) { frame.toast(READONLY_MSG, "err"); return Promise.resolve(); }
     const msgs = [];
@@ -33,19 +36,41 @@ export function createIntake(ctx) {
       if (x.size > MAX_BYTES) { msgs.push("单个文件不能超过 50 MB：" + x.name + " 没有加入"); continue; }
       accepted.push(x);
     }
-    const pending = accepted.map(x => { const f = newFileSummary(x); f._file = x.file; return f; });
-    S.files.push(...pending);
-    ctx.changed();
     msgs.forEach(m => frame.toast(m, "warn"));
-    queue = queue.then(() => processBatch(pending)).catch(e => { console.error("解析文件时出错：", e); });
-    return queue;
+    let parsed = Promise.resolve();
+    prepQ = prepQ.then(() => prepareBatch(accepted)).then(r => { parsed = r.done; }, e => { console.error("读取文件时出错：", e); });
+    return prepQ.then(() => parsed);
   }
 
-  async function processBatch(pending) {
+  /* 去重和截断都在解析以前做（04 的 P4 ②③）：不进清单的文件不解析，省掉白检查的那一遍。
+     算指纹要读一遍字节，读完就放掉，不放着占内存；进清单的在解析时再读一次。
+     「放得下」= 60 减去清单里已有的篇数：已有的一直留着，只在这批新的里面按文件名取前面的 */
+  async function prepareBatch(accepted) {
+    const uniq = [];
     let dups = 0;
+    for (const x of accepted) {
+      let sha256 = "";
+      try { sha256 = await sha256Hex(await x.file.arrayBuffer()); } catch { /* 读不出字节的照常进清单，解析时会标成「已损坏」 */ }
+      if (sha256 && (S.files.some(f => f.sha256 === sha256) || uniq.some(u => u.sha256 === sha256))) { dups++; continue; }
+      uniq.push({ name: x.name, size: x.size, file: x.file, sha256 });
+    }
+    uniq.sort(byName);
+    const room = Math.max(0, MAX_FILES - S.files.length);
+    const enter = uniq.slice(0, room), drop = uniq.slice(room);
+    if (drop.length) frame.toast("一次最多 60 篇，有 " + drop.length + " 篇没有加入", "warn");
+    if (dups > 0) frame.toast("有 " + dups + " 个文件重复，只算了一份", "warn");
+    const pending = enter.map(x => { const f = newFileSummary(x); f.sha256 = x.sha256; f._file = x.file; return f; });
+    S.files.push(...pending);
+    ctx.changed();
+    const done = parseQ.then(() => parseBatch(pending)).catch(e => { console.error("解析文件时出错：", e); });
+    parseQ = done;
+    return { done };
+  }
+
+  async function parseBatch(pending) {
     for (const f of pending) {
       if (!ctx.fileById(f.id)) continue;   /* 中途被清空了 */
-      try { dups += (await parseOne(f, f._file)) ? 0 : 1; }
+      try { await parseOne(f, f._file); }
       catch (e) {
         console.error("解析 " + f.name + " 出错：", e);
         Object.assign(f, { checking: false, status: READ_STATUS.BROKEN, why: PROBLEM_TEXT.broken });
@@ -53,25 +78,13 @@ export function createIntake(ctx) {
       }
       f._file = null;
     }
-    /* 多于 60 篇：去掉重复的以后，按文件名排序，排在前面的 60 个进清单（04 的 P4 第②条） */
-    if (S.files.length > MAX_FILES) {
-      const sorted = [...S.files].sort(byName);
-      const drop = sorted.slice(MAX_FILES);
-      for (const d of drop) { await ctx.removeDoc(d.id); S.files.splice(S.files.indexOf(d), 1); }
-      frame.toast("一次最多 60 篇，有 " + drop.length + " 篇没有加入", "warn");
-    }
-    if (dups > 0) frame.toast("有 " + dups + " 个文件重复，只算了一份", "warn");
-    ctx.changed();
   }
 
-  /* 解析一篇。返回 false 表示它是重复的，已经从清单里去掉 */
+  /* 解析一篇（去重和截断在前面做过了，这里不再判重复） */
   async function parseOne(f, file) {
     const buf = await file.arrayBuffer();
     const sha256 = await sha256Hex(buf);
-    const dup = S.files.find(x => x !== f && x.sha256 && x.sha256 === sha256);
-    if (dup) { S.files.splice(S.files.indexOf(f), 1); ctx.changed(); return false; }
     Object.assign(f, { sha256 });
-    ctx.changed();
     const r = await extractPdfText(buf, { password: f.password || undefined });
     if (!r.ok) {
       /* 打不开的也把文件字节存下来，「重试」时才能重新读（04 的 ER04） */
