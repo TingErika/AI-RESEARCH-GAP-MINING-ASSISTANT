@@ -1,0 +1,29 @@
+pdf.js（npm 包名 pdfjs-dist）
+================================
+
+版本号：6.5.438
+下载地址：https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz
+完整性校验值（npm registry 的 dist.integrity，sha512）：
+sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==
+下载日期：2026-11-30
+下载方式：npm pack pdfjs-dist@6.5.438（只下载压缩包，没有执行任何安装脚本）
+校验方式：用 openssl 算出压缩包的 sha512，和上面 registry 给的值逐字比对，一致
+
+取出的文件（压缩包里的路径 -> 这里的位置）：
+  package/build/pdf.mjs          -> pdf.mjs
+  package/build/pdf.worker.mjs   -> pdf.worker.mjs
+  package/cmaps/（169 个文件）    -> cmaps/
+  package/standard_fonts/（16 个文件）-> standard_fonts/
+
+没有取出的：build/ 里的 .min.mjs、.map、pdf.renderer.mjs、pdf.sandbox.mjs；
+  image_decoders/、iccs/、legacy/、types/、wasm/、web/、webpack.mjs、文档。
+  其中 wasm/（JPX、JBIG2 等图片解码器）和 iccs/ 在浏览器里把扫描页画成图片时可能用到，
+  第一段只抽文字，没有取；下一段做「查看原文」时如果画不出某些扫描页，再补。
+
+npm 包里的可选依赖 @napi-rs/canvas 只在 Node 里画图时用，抽文字不需要，没有安装。
+
+网页里怎么引用（路径都是相对的，发布在子路径下也能用）：
+  import ... from '../../vendor/pdfjs/pdf.mjs'
+  GlobalWorkerOptions.workerSrc = new URL('../../vendor/pdfjs/pdf.worker.mjs', import.meta.url).href
+  cMapUrl：'../../vendor/pdfjs/cmaps/'，cMapPacked: true
+  standardFontDataUrl：'../../vendor/pdfjs/standard_fonts/'

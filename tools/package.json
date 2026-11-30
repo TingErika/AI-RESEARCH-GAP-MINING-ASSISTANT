@@ -1,0 +1,11 @@
+{
+  "name": "ai-gap-mvp-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "06-MVP 开发用的工具：本地静态服务器、开发自测脚本。不带第三方依赖（pdf.js 在 web/vendor/ 里）。",
+  "scripts": {
+    "serve": "node serve.js",
+    "selfcheck": "node selfcheck/run.js"
+  }
+}
