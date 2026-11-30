@@ -10,6 +10,11 @@ export function escapeHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ESCAPE_MAP[c]);
 }
 
+/* 随机编号（文件、窗口等的 id），写法照原型 */
+export function uid() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
 /* ---------- 格式化（写法照原型） ---------- */
 
 /* 字节数 -> "12.3 MB" / "850 KB" */

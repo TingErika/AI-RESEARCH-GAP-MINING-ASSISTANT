@@ -168,16 +168,18 @@ export function itemsToText(items) {
   return out;
 }
 
-/* 读出每一页的文字。
-   data：Uint8Array 或 ArrayBuffer（整个 PDF 文件）。
-   opts.password：使用者给的密码（可省）。
-   返回 { ok: true, pageCount, pages: [{ page, text }], pageErrors: [] }
-   或   { ok: false, kind: "password" | "broken", error: { name, message } } */
-export async function extractPdfText(data, opts = {}) {
+/* pdf.js 库对象（加载一次，以后复用）。原文栏画页面时用它 */
+export function getPdfjs() {
+  return loadPdfjs();
+}
+
+/* 用同一套参数打开一个 PDF，返回 pdf.js 的 loadingTask（task.promise 得到 doc；用完 task.destroy()）。
+   抽文字和原文栏画页面都走这里，保证两边的 cMap、字体、worker 设置一致。 */
+export async function openPdfDocument(data, opts = {}) {
   const lib = await loadPdfjs();
   const paths = await resolvePaths(opts);
   /* 复制一份交给 pdf.js：它会把这份数据的缓冲区转移给 worker（缓冲区被拿走），复制一份，调用方手里的数据不受影响 */
-  const task = lib.getDocument({
+  return lib.getDocument({
     data: toBytes(data).slice(),
     password: opts.password || null,
     cMapUrl: paths.cMapUrl,
@@ -186,6 +188,15 @@ export async function extractPdfText(data, opts = {}) {
     isEvalSupported: false,
     verbosity: lib.VerbosityLevel.ERRORS,
   });
+}
+
+/* 读出每一页的文字。
+   data：Uint8Array 或 ArrayBuffer（整个 PDF 文件）。
+   opts.password：使用者给的密码（可省）。
+   返回 { ok: true, pageCount, pages: [{ page, text }], pageErrors: [] }
+   或   { ok: false, kind: "password" | "broken", error: { name, message } } */
+export async function extractPdfText(data, opts = {}) {
+  const task = await openPdfDocument(data, opts);
   let doc;
   try {
     doc = await task.promise;

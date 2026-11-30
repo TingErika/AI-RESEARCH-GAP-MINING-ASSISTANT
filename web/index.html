@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 研究缺口挖掘助手</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app/styles.css">
+</head>
+<body>
+
+<!-- 测试条：只有网址带 ?mock=1 时显示（04 的 P46 测试专用的模拟接口），平时不出现 -->
+<div id="mockBar" class="hidden">
+  <strong>测试模式</strong>
+  <span>现在用的是模拟接口，不花 Key 的钱。</span>
+  <label>「测试连接」的结果
+    <select id="mockTest">
+      <option value="">正常</option>
+      <option value="chat">文字模型不能用</option>
+      <option value="vision">看图模型不能用</option>
+      <option value="error">接口报错</option>
+      <option value="rate_limit">调用次数超限</option>
+      <option value="timeout">超时</option>
+      <option value="net">网络断开</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="mockStorage"> 模拟存储空间不够</label>
+  <button type="button" id="mockReset">清空并重来</button>
+</div>
+
+<div id="app">
+  <header id="top">
+    <div class="brand">AI 研究缺口挖掘助手</div>
+    <ol id="stepper"></ol>
+    <div class="actions">
+      <button type="button" id="btnLib" data-act="lib" title="每篇文献的读取状态，可以打开原文">文献清单</button>
+      <button type="button" id="btnExportTop" class="hidden" data-act="exportTop">导出</button>
+    </div>
+  </header>
+  <div id="browserNote" class="hidden"></div>
+  <div id="topMsg" class="hidden"></div>
+  <div id="noticeBar" class="hidden"><span>结果在关闭页面后清除，请先导出</span><button type="button" class="tiny" id="btnExportNotice" data-act="exportTop">导出</button></div>
+  <main id="stage">
+    <section id="wizard">
+      <section class="step" id="step1"></section>
+      <section class="step" id="step2"></section>
+      <section class="step" id="step3"></section>
+      <section class="step" id="step4"></section>
+      <section class="step" id="step5"></section>
+      <section class="step" id="step6"></section>
+      <section class="step" id="step7"></section>
+    </section>
+    <aside id="reader" aria-label="原文栏">
+      <div id="readerStrip" title="展开原文栏">原文</div>
+      <div id="readerBody">
+        <div class="reader-head">
+          <span class="t" id="readerTitle"></span>
+          <button type="button" class="small" id="readerMaxBtn">放大</button>
+          <button type="button" class="small" id="readerClose">收起</button>
+        </div>
+        <div class="reader-nav">
+          <button type="button" class="tiny" id="pgPrev">上一页</button>
+          <span id="pgInfo"></span>
+          <button type="button" class="tiny" id="pgNext">下一页</button>
+        </div>
+        <div id="pageView"></div>
+        <div id="readerNote"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+<div id="privacy">文献只在你的浏览器里解析，只发送给你选定的模型厂商，不上传到别的服务器；关闭页面后，文献正文和分析结果清除，标签和笔记留在你的浏览器里。</div>
+
+<footer id="wizardFoot"><span id="nextHint"></span><button type="button" class="primary" id="btnNext">下一步</button></footer>
+
+<aside id="drawer" aria-label="文献清单">
+  <div class="dh"><span>文献清单</span><span class="muted small" id="drawerCount"></span><span style="flex:1"></span>
+    <button type="button" class="small" id="drawerClose">关闭</button></div>
+  <div class="db" id="drawerBody"></div>
+</aside>
+
+<div id="readerMax"><div class="inner"><button type="button" class="close" id="readerMaxClose">关闭放大</button><div id="readerMaxPage"></div></div></div>
+<div id="modal"><div class="mbox" id="modalBox"></div></div>
+<div id="toasts"></div>
+<script type="module" src="app/main.js"></script>
+</body>
+</html>

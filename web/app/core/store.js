@@ -111,6 +111,7 @@ export const LS_KEYS = Object.freeze({
   settings: "fgm.settings.v1",   /* 数据 16：Key 和模型选择（长期保留） */
   marks: "fgm.marks.v1",         /* 数据 15：标签、笔记、「不相关」标记，按文件指纹存（长期保留） */
   flags: "fgm.flags.v1",         /* 几个标记：closed（上一次已关闭）、savedAt（最后一次记的时间）、exported（已导出） */
+  tab: "fgm.tab.v1",             /* 同一个浏览器里正在用这批文献的那个窗口的编号和时间（04 的 ER43），离开时清掉 */
 });
 const DEFAULT_FLAGS = Object.freeze({ closed: false, savedAt: 0, exported: true });
 const EMPTY_MARKS = Object.freeze({ tags: [], note: "", irrelevant: false });
@@ -128,8 +129,12 @@ export function createStore({ idb, ls = globalThis.localStorage, now = Date.now 
       return v == null ? fallback : v;
     } catch (e) { throw wrapError(e, doing); }
   };
+  const writeJsonSync = (key, value, doing) => {
+    try { if (!ls) throw new Error("这个环境没有 localStorage"); ls.setItem(key, JSON.stringify(value)); }
+    catch (e) { throw wrapError(e, doing); }
+  };
   const writeJson = async (key, value, doing) => {
-    await wrap(() => { if (!ls) throw new Error("这个环境没有 localStorage"); ls.setItem(key, JSON.stringify(value)); }, doing);
+    await wrap(() => writeJsonSync(key, value, doing), doing);
   };
   const readFlags = () => {
     const v = readJson(LS_KEYS.flags, {}, "读取标记");
@@ -187,10 +192,18 @@ export function createStore({ idb, ls = globalThis.localStorage, now = Date.now 
         await writeJson(LS_KEYS.marks, all, "保存标签笔记");
       },
     },
-    /* 几个标记 */
+    /* 几个标记。setSync 给页面关闭那一刻用（pagehide 里只能同步写） */
     flags: {
       get: readFlags,
       async set(patch) { const next = { ...readFlags(), ...patch }; await writeJson(LS_KEYS.flags, next, "保存标记"); return next; },
+      setSync(patch) { const next = { ...readFlags(), ...patch }; writeJsonSync(LS_KEYS.flags, next, "保存标记"); return next; },
+    },
+    /* 窗口锁（04 的 ER43）：正在用这批文献的窗口每隔两秒记一次自己的编号和时间；后开的窗口看到新的记录就只能看。
+       不是数据 1 至 16 里的东西，关闭后清除时不动它 */
+    tab: {
+      get() { const v = readJson(LS_KEYS.tab, null, "读取窗口锁"); return v && typeof v === "object" && v.id ? v : null; },
+      setSync(id) { writeJsonSync(LS_KEYS.tab, { id, ts: now() }, "保存窗口锁"); },
+      clearSync() { try { if (ls) ls.removeItem(LS_KEYS.tab); } catch (e) { throw wrapError(e, "清除窗口锁"); } },
     },
     /* 关闭后清除：删数据 1 至 14（IndexedDB 里的全部），保留数据 15、16（设置、标签笔记）。
        标记里：已导出恢复为「是」（没有结果了），最后一次记的时间去掉，已关闭恢复为「否」。 */
