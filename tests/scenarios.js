@@ -2,7 +2,10 @@
    不引用开发的 scenario.js。每条用例调用 ctx.check(ac, 名字, 通过没有, 信息)；
    和 01 的 9.1 不一致、04 规定要用户裁定的，调用 ctx.pending(ac, 名字, 说明)；
    只记观察、不计通过与否的，调用 ctx.info(ac, 名字, 说明)。
-   用法见 run.js。 */
+   用法见 run.js。
+   v0.2（2026-12-01）：按用户 08:52 的裁定和 04 v0.5 的 P5 改预期——N01 是「需识别」（原因「读出来的文字是乱码」、11 页都要识别），58 篇是 49 篇能读出文字、
+   9 篇需识别，要识别的页数 168；N18 的页数以网页 pdf.js 数出的 24 页为准（01 里的 26 是 pdftotext 数的）；「检查中」只是检查过程中的临时显示，不算读取状态；
+   多于 60 篇按文件名的字符编码顺序取前 60。加：04 v0.5 的 P5「整篇合计」乱码判定的 7 个小 PDF 用例；上一轮报告第 4 节 4 条轻微缺陷的回归检查。 */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -284,7 +287,7 @@ async function block58(ctx) {
   await p.shot("AC02-" + ctx.name + "-58-checking.png");
   const stC = await p.state();
   ctx.check("AC01", "一次选入 58 个 PDF，清单马上列出 58 条（先显示检查中）", listed && stC.files.length === 58, "行数 " + stC.files.length);
-  ctx.info("AC79", "检查进行中时读取状态一栏暂时显示「检查中」的行数：" + stC.files.filter(f => f.checking).length + "（04 没写检查期间显示什么；见报告「04 写得不清楚」）");
+  ctx.info("AC79", "检查进行中时读取状态一栏暂时显示「检查中」的行数：" + stC.files.filter(f => f.checking).length + "（用户 2026-12-01 08:52 已裁定：「检查中」只是检查过程中的临时显示，不算第六种读取状态）");
   const done = await waitChecked(ctx, 300000);
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   ctx.check("AC01", "58 个 PDF 全部检查完，用时 " + secs + " 秒", done);
@@ -313,7 +316,8 @@ async function block58(ctx) {
   await p.shot("AC01-" + ctx.name + "-58-top.png");
   const cl = await p.clips("AC01-" + ctx.name + "-58-list");
   ctx.info("AC01", "58 条清单的长页面分段截图 " + cl.names.length + " 张，整页高 " + cl.full + " 像素");
-  /* AC02：状态对照 01 的 9.1 */
+  /* AC02：状态对照 01 的 9.1。用户 2026-12-01 08:52 裁定 N01「需识别」（04 v0.5 的 P5 加了整篇合计的乱码判定），
+     预期 49 篇能读出文字、9 篇需识别（N01、N17、N19 至 N25），要识别的页数 168 */
   const byPre = Object.fromEntries(st.files.map(f => [pre(f), f]));
   const mism = [];
   for (const [k, f] of Object.entries(byPre)) {
@@ -321,14 +325,21 @@ async function block58(ctx) {
     if (f.status !== exp) mism.push(k + "：01 的 9.1 预期「" + exp + "」，网页判定「" + f.status + "」");
   }
   const ocrFiles = st.files.filter(f => f.status === "需识别");
-  ctx.info("AC02", "网页判定：能读出文字 " + st.files.filter(f => f.status === "能读出文字").length + " 篇，需识别 " + ocrFiles.length + " 篇（" + ocrFiles.map(f => pre(f)).join(",") + "）；01 的 9.1：49 篇 / 9 篇（N01、N17、N19 至 N25）");
-  for (const m of mism) ctx.pending("AC02", "网页判定和 01 的 9.1 不一致：" + m + "。04 的 AC02：记「待裁定」，不算 PASS 也不算 FAIL，由用户决定要不要调整口径");
-  ctx.check("AC02", "除待裁定的以外，每篇的读取状态都和 01 的 9.1 一致", mism.every(m => /^N01/.test(m)) && mism.length <= 1, mism.length + " 处不一致");
+  const nReadable = st.files.filter(f => f.status === "能读出文字").length;
+  ctx.info("AC02", "网页判定：能读出文字 " + nReadable + " 篇，需识别 " + ocrFiles.length + " 篇（" + ocrFiles.map(f => pre(f) + "「" + f.reason + "」").join(",") + "）；01 的 9.1：49 篇 / 9 篇（N01、N17、N19 至 N25）");
+  ctx.check("AC02", "58 篇的读取状态都和 01 的 9.1 一致：49 篇能读出文字、9 篇需识别（N01、N17、N19 至 N25）", mism.length === 0 && nReadable === 49 && ocrFiles.length === 9, mism.length + " 处不一致" + (mism.length ? "：" + mism.join("; ") : "") + "；能读出文字 " + nReadable + "，需识别 " + ocrFiles.length);
   ctx.check("AC02", "需识别的每篇都写明原因（P5 的两种写法）", ocrFiles.every(f => ["每一页都是图片", "读出来的文字是乱码"].includes(f.reason)), ocrFiles.map(f => pre(f) + "=" + f.reason).join("; "));
   ctx.check("AC79", "需识别的原因用词只有「每一页都是图片」「读出来的文字是乱码」两种", ocrFiles.every(f => ["每一页都是图片", "读出来的文字是乱码"].includes(f.reason)));
-  ctx.check("AC02", "8 篇扫描件 N17、N19 至 N25 的原因都是「每一页都是图片」，和 01 一致", Object.entries(byPre).filter(([k]) => /^N(17|19|2[0-5])$/.test(k)).every(([, f]) => f.status === "需识别" && f.reason === "每一页都是图片"));
-  const scanPages = Object.entries(byPre).filter(([k]) => /^N(17|19|2[0-5])$/.test(k)).reduce((s, [, f]) => s + f.pageCount, 0);
-  ctx.info("AC02", "8 篇扫描件页数合计 " + scanPages + "（01 写的是 157）");
+  const scan8 = Object.entries(byPre).filter(([k]) => /^N(17|19|2[0-5])$/.test(k));
+  ctx.check("AC02", "8 篇扫描件 N17、N19 至 N25 的原因都是「每一页都是图片」，和 01 一致", scan8.every(([, f]) => f.status === "需识别" && f.reason === "每一页都是图片"), scan8.map(([, f]) => pre(f) + "=" + f.status + "「" + f.reason + "」").join("; "));
+  ctx.check("AC02", "N01「需识别」、原因「读出来的文字是乱码」、11 页都按要识别算（用户 08:52 裁定；04 v0.5 的 P5 整篇合计那一条）", byPre.N01.status === "需识别" && byPre.N01.reason === "读出来的文字是乱码" && byPre.N01.ocrPageCount === 11 && byPre.N01.pageCount === 11, "status=" + byPre.N01.status + " reason=" + byPre.N01.reason + " ocrPageCount=" + byPre.N01.ocrPageCount + " pageCount=" + byPre.N01.pageCount);
+  const scanPages = scan8.reduce((s, [, f]) => s + f.pageCount, 0);
+  const ocrPagesTotal = ocrFiles.reduce((s, f) => s + f.pageCount, 0);
+  const ocrPagesSum = ocrFiles.reduce((s, f) => s + f.ocrPageCount, 0);
+  ctx.info("AC02", "8 篇扫描件页数合计 " + scanPages + "（01 写的是 157）；9 篇需识别的页数合计 " + ocrPagesTotal + "（157 加 N01 的 11 页 = 168），要识别的页数加总 " + ocrPagesSum);
+  ctx.check("AC02", "需识别的页数合计 168（8 篇扫描件 157 页加 N01 的 11 页，每一页都要识别）", scanPages === 157 && ocrPagesTotal === 168 && ocrPagesSum === 168, "scan8=" + scanPages + " ocrPagesTotal=" + ocrPagesTotal + " ocrPageCount 加总=" + ocrPagesSum);
+  const kpi58 = await p.text("#step2 .kpis");
+  ctx.check("AC01", "清单上方显示「58 已加入 58 已勾选 49 能读出文字 9 需识别」", /58\s*已加入/.test(kpi58) && /49\s*能读出文字/.test(kpi58) && /9\s*需识别/.test(kpi58), kpi58);
   const part = st.files.filter(f => f.status === "能读出文字" && f.ocrPageCount > 0);
   ctx.info("AC02", "能读出文字但只有部分页需识别的：" + (part.length ? part.map(f => pre(f) + " 有 " + f.ocrPageCount + " 页需识别，清单里写「" + (r.find(x => x.id === f.id) || {}).reason + "」").join("; ") : "无") + "（01 没有逐页统计，不算不一致）");
   ctx.check("AC02", "只有一部分页读不出的，清单里写「有 N 页需识别」（P5、ER06）", part.every(f => /有 \d+ 页需识别/.test((r.find(x => x.id === f.id) || {}).reason || "")));
@@ -344,8 +355,9 @@ async function block58(ctx) {
     const rf = ref[base(f.name)];
     if (rf && rf.pageCount === f.pageCount) sameAsPoppler++; else pageMis.push(pre(f) + "：网页 " + f.pageCount + " 页，pdftotext " + (rf ? rf.pageCount : "?") + " 页");
   }
-  ctx.info("AC02", "页数合计：网页 " + pagesSum + "，pdftotext " + ctx.poppler.summary.totalPages + "，01 写的 1949；和 pdftotext 逐篇一致 " + sameAsPoppler + "/58");
-  for (const m of pageMis) ctx.pending("AC02", "页数和 01 的检查结果不一致：" + m + "。记「待裁定」");
+  ctx.info("AC02", "页数合计：网页 " + pagesSum + "，pdftotext " + ctx.poppler.summary.totalPages + "，01 写的 1949；和 pdftotext 逐篇一致 " + sameAsPoppler + "/58" + (pageMis.length ? "；不同的是：" + pageMis.join("; ") : ""));
+  /* 用户 2026-12-01 08:52 裁定：N18 的页数以网页里 pdf.js 数出的 24 页为准（01 的 9.1 写的 26 是 pdftotext 数的），不算缺陷 */
+  ctx.check("AC02", "页数合计 1947，N18 是 24 页（用户 08:52 裁定以 pdf.js 为准；pdftotext 数的是 26 页）；和 pdftotext 不同的只有 N18", pagesSum === 1947 && byPre.N18.pageCount === 24 && sameAsPoppler === 57 && pageMis.length === 1 && /^N18：/.test(pageMis[0]), "pagesSum=" + pagesSum + " N18=" + byPre.N18.pageCount + " 和 pdftotext 一致 " + sameAsPoppler + "/58" + (pageMis.length ? "；" + pageMis.join("; ") : ""));
   const longest = [...st.files].sort((a, b) => b.pageCount - a.pageCount).slice(0, 3).map(f => pre(f) + "=" + f.pageCount);
   ctx.check("AC02", "最长的三篇是 W05、W01、W03，页数 157、140、131（01 的 9.1）", longest.join(",") === "W05=157,W01=140,W03=131", longest.join(","));
   /* AC02：对能读出文字的每篇各抽 1 页核对页码（网页第 N 页的文字 对 pdftotext 第 N 页） */
@@ -366,25 +378,35 @@ async function block58(ctx) {
   fs.writeFileSync(path.join(ctx.evidence, "AC02-" + ctx.name + "-page-spot-check.json"), JSON.stringify(detail, null, 1), "utf8");
   const ratios = detail.map(d => (d.how.match(/（(\d+)%）/) || [])[1]).filter(x => x !== undefined).map(Number);
   ctx.check("AC02", "对能读出文字的 " + readable.length + " 篇各抽 1 页核对页码：网页第 N 页的文字和 pdftotext 第 N 页对得上（每页 " + Math.min(...ratios) + "% 至 " + Math.max(...ratios) + "% 的 20 字段落找得到，中位 " + ratios.sort((x, y) => x - y)[Math.floor(ratios.length / 2)] + "%）", bad.length === 0, checked + " 篇核对，" + (bad.length ? bad.length + " 篇对不上：" + bad.join("; ") : "全部对得上") + "；明细 AC02-" + ctx.name + "-page-spot-check.json");
-  /* AC02：N01 按 P5 的判定规则核对一次（用网页读出来的逐页文字，规则用测试自己写的 p5.js） */
+  /* AC02：N01 按 P5（04 v0.5）的判定规则核对一次（用网页读出来的逐页文字，规则用测试自己写的 p5.js）
+     按页看 N01 没有一页乱码（坏字符占非空白不到一半）、汉字 0；按整篇合计，字母数字汉字以外的字符占非空白三成以上 → 整篇乱码 */
   const n01 = byPre.N01;
   const n01pages = [];
   for (let i = 1; i <= n01.pageCount; i++) n01pages.push(await pageText(ctx, n01.id, i));
   const n01c = classifyDoc(n01pages);
   const n01t = n01c.total;
-  const n01Info = { 网页状态: n01.status, 网页页数: n01.pageCount, 按P5独立判定: n01c.status + (n01c.reason ? "（" + n01c.reason + "）" : ""), 乱码页数: n01c.nGarbled, 读不出页数: n01c.nNoText + n01c.nFew, 非空白字符: n01t.nonWS, 可读字符: n01t.readable, 汉字: n01t.cjk, 标点符号: n01t.punct, 坏字符: n01t.bad, 替换符: n01pages.reduce((s, t) => s + pageStats(t).repl, 0), 私有区: n01pages.reduce((s, t) => s + pageStats(t).pua, 0), 控制字符: n01pages.reduce((s, t) => s + pageStats(t).ctrl, 0), 坏字符占非空白: (n01t.bad / n01t.nonWS).toFixed(4), 标点占非空白: (n01t.punct / n01t.nonWS).toFixed(4) };
+  const n01Info = { 网页状态: n01.status, 网页原因: n01.reason, 网页要识别的页数: n01.ocrPageCount, 网页页数: n01.pageCount, 按P5独立判定: n01c.status + (n01c.reason ? "（" + n01c.reason + "，by=" + n01c.by + "）" : ""), 按页看乱码页数: n01c.nGarbled, 按页看读不出页数: n01c.nNoText + n01c.nFew, 非空白字符: n01t.nonWS, 可读字符: n01t.readable, 汉字: n01t.cjk, 标点符号: n01t.punct, 坏字符: n01t.bad, 替换符: n01pages.reduce((s, t) => s + pageStats(t).repl, 0), 私有区: n01pages.reduce((s, t) => s + pageStats(t).pua, 0), 控制字符: n01pages.reduce((s, t) => s + pageStats(t).ctrl, 0), 坏字符占非空白: (n01t.bad / n01t.nonWS).toFixed(4), 标点占非空白: (n01t.punct / n01t.nonWS).toFixed(4), 整篇符号数: n01t.symbol, 整篇符号占非空白: n01c.symbolRatio.toFixed(4), 依据: "04 v0.5 的 P5：整篇合计，非空白字符里字母、数字、汉字以外的字符占到三成以上，也算乱码；用户 2026-12-01 08:52 裁定" };
   fs.writeFileSync(path.join(ctx.evidence, "AC02-" + ctx.name + "-N01-p5-check.json"), JSON.stringify({ ...n01Info, 每页: n01pages.map(t => pageStats(t)) }, null, 1));
-  ctx.check("AC02", "N01 按 P5 的判定规则核对：网页读出的文字按 P5 判也是「" + n01c.status + "」（乱码页 " + n01c.nGarbled + "、" + n01.pageCount + " 页，坏字符占非空白 " + (n01t.bad / n01t.nonWS).toFixed(3) + "，汉字 " + n01t.cjk + "，标点占 " + (n01t.punct / n01t.nonWS).toFixed(3) + "），网页显示「" + n01.status + "」", n01c.status === n01.status, JSON.stringify(n01Info));
-  ctx.pending("AC02", "N01：按 P5 字面规则（坏字符占一半以上才算乱码）判不成乱码，网页算「能读出文字」；01 的 9.1 用 pdftotext 人眼看是乱码、算「需识别」。两边的判定规则不一样，由用户裁定口径");
-  /* 8 篇扫描件按 P5 独立核对：每一页都读不出 */
+  ctx.check("AC02", "N01 按 P5（04 v0.5）独立核对：网页读出的文字按「整篇合计三成以上」判也是「需识别」（原因「读出来的文字是乱码」，整篇符号占非空白 " + n01c.symbolRatio.toFixed(3) + "，坏字符占 " + (n01t.bad / n01t.nonWS).toFixed(3) + "，汉字 " + n01t.cjk + "；按页看乱码页 " + n01c.nGarbled + "），网页显示「" + n01.status + "」、要识别 " + n01.ocrPageCount + " 页", n01c.status === n01.status && n01c.reason === n01.reason && n01c.by === "whole" && n01.ocrPageCount === 11, JSON.stringify(n01Info));
+  /* 8 篇扫描件按 P5 独立核对：每一页都读不出（按页判出来，原因是「每一页都是图片」） */
   let scanOk = 0;
   for (const [k, f] of Object.entries(byPre)) {
     if (!/^N(17|19|2[0-5])$/.test(k)) continue;
     const pages = []; for (let i = 1; i <= f.pageCount; i++) pages.push(await pageText(ctx, f.id, i));
     const c = classifyDoc(pages);
-    if (c.status === "需识别" && c.nGarbled === 0) scanOk++; else ctx.info("AC02", k + " 按 P5 独立判定：" + c.status + " " + c.reason);
+    if (c.status === "需识别" && c.nGarbled === 0 && c.by === "page" && c.reason === "每一页都是图片") scanOk++; else ctx.info("AC02", k + " 按 P5 独立判定：" + c.status + " " + c.reason + " by=" + c.by);
   }
-  ctx.check("AC02", "8 篇扫描件按 P5 独立核对：每一页都读不出文字（不到 50 个可读字符），判「需识别」", scanOk === 8, scanOk + "/8");
+  ctx.check("AC02", "8 篇扫描件按 P5 独立核对：每一页都读不出文字（不到 50 个可读字符），按页判「需识别」、原因「每一页都是图片」", scanOk === 8, scanOk + "/8");
+  /* 能读出文字的 49 篇：用网页读出的全部页文字按 P5 重算一遍，整篇符号都不到三成（新规则没有把正常的篇误判成乱码） */
+  let under30 = 0; const overList = []; const ratioList = [];
+  for (const f of readable) {
+    const pages = []; for (let i = 1; i <= f.pageCount; i++) pages.push(await pageText(ctx, f.id, i));
+    const c = classifyDoc(pages);
+    ratioList.push(pre(f) + "=" + c.symbolRatio.toFixed(3));
+    if (c.by === null && c.status === "能读出文字") under30++; else overList.push(pre(f) + " 判成「" + c.status + "」by=" + c.by + " 整篇符号占 " + c.symbolRatio.toFixed(3));
+  }
+  const ratiosSorted = [...ratioList].sort((a, b) => Number(b.split("=")[1]) - Number(a.split("=")[1]));
+  ctx.check("AC02", "能读出文字的 " + readable.length + " 篇按 P5 独立重算：整篇符号都不到三成，没有一篇被判成乱码（新规则没有误报）", readable.length === 49 && under30 === 49, under30 + "/49" + (overList.length ? "；超过的：" + overList.join("; ") : "") + "；整篇符号占比最高的三篇：" + ratiosSorted.slice(0, 3).join(", "));
   /* .docx 拒绝 */
   const n0 = (await p.toasts()).length;
   await addFiles(ctx, [ctx.data.notPdf.docx]);
@@ -545,25 +567,35 @@ async function blockReloadClose(ctx) {
   const oldBrowser = ctx.browser;
   const killedAt = Date.now();
   oldBrowser.proc.kill();
-  await new Promise(r => setTimeout(r, 1500));
+  /* 等旧进程真的退出（最多 3 秒）就重开，不再固定等 1.5 秒：重开得越快，越能验「崩溃后 6 秒内重开不会被当成第二个窗口」（上一轮报告缺陷 1） */
+  for (let i = 0; i < 30 && oldBrowser.proc.exitCode === null; i++) await new Promise(r => setTimeout(r, 100));
   const nb = await launch({ browser: ctx.name, profileDir: ctx.profileDir, relaunch: true, port: 9700 + Math.floor(Math.random() * 200) });
   ctx.browser = nb;
   const np = await nb.page();
   ctx.allPages.push(np);
   await np.goto(ctx.url + "?mock=1");
-  await np.waitForReady(); await np.wait(800);
+  await np.waitForReady(); await np.wait(1800);
   ctx.page = np;
   const nav2 = await np.navType();
   const after2 = await np.state();
   const quickSecs = ((Date.now() - killedAt) / 1000).toFixed(1);
   ctx.check("AC49", "②浏览器被强行结束后用同一个配置再打开（导航类型 " + nav2 + "，页面没记过「已关闭」）：清单 58 条都在、还在第 2 步", nav2 === "navigate" && after2.step === 2 && after2.files.length === 58, "step=" + after2.step + " files=" + after2.files.length + " 重新打开用了 " + quickSecs + " 秒");
+  /* 上一轮报告缺陷 1 的回归：v0.1 在崩溃后 6 秒内重开，这个窗口会被当成「第二个窗口」（只能看）。
+     v0.2 改成新窗口先问一声、800 毫秒没人应答就不算第二个窗口。只有 6 秒内重开才看得出修没修好 */
+  const ts2a = await np.toasts();
+  if (Number(quickSecs) < 6) {
+    ctx.check("AC49", "②崩溃后 " + quickSecs + " 秒就重新打开（不到 6 秒）：这个窗口不是只能看的，提示「页面被重新加载过」（上一轮缺陷 1 的回归）", after2.readOnly === false && ts2a.some(x => /页面被重新加载过/.test(x.text)), "readOnly=" + after2.readOnly + "；提示：" + ts2a.map(x => x.text.slice(0, 40)).join(" | "));
+    await np.shot("AC49-" + ctx.name + "-crash-quick-reopen.png");
+  } else {
+    ctx.info("AC49", "②这次重新打开用了 " + quickSecs + " 秒，超过 6 秒：v0.1 在这种情况下也不会当成第二个窗口，所以这一条验不出缺陷 1 修没修好（要 6 秒内重开才看得出）；状态 readOnly=" + after2.readOnly);
+  }
   if (after2.readOnly) {
     const topNow = await np.text("#topMsg");
-    ctx.info("AC49", "观察：崩溃后 " + quickSecs + " 秒就重新打开，这个窗口被当成「第二个窗口」（只能看）：提示的是「" + topNow.slice(0, 40) + "…」，没有提示「页面被重新加载过」。原因在窗口锁要 6 秒才算过期（见报告缺陷清单）。再等一会儿刷新就正常，下面验");
+    ctx.info("AC49", "观察：重新打开的窗口被当成「第二个窗口」（只能看）：提示的是「" + topNow.slice(0, 40) + "…」。等满 6 秒再刷新一次，看能不能恢复，下面验");
     await np.shot("AC49-" + ctx.name + "-crash-quick-reopen-readonly.png");
     const waitMs = Math.max(0, 6500 - (Date.now() - killedAt));
     await np.wait(waitMs);
-    await np.reload(); await np.waitForReady(); await np.wait(800);
+    await np.reload(); await np.waitForReady(); await np.wait(1800);
   }
   const ts2 = await np.toasts();
   const after2b = await np.state();
@@ -604,7 +636,8 @@ async function blockTwoWindows(ctx) {
   const tsb = (await p2.toasts()).slice(n1);
   const visualChk = await p2.eval("document.querySelector('input[data-bind=\"chk\"][data-id=\"" + s2b.files[0].id + "\"]').checked");
   ctx.check("AC68", "第二个窗口点勾选框：出现提示、清单状态不变", JSON.stringify(beforeChk) === JSON.stringify(afterChk) && tsb.some(x => /已经有一个窗口在用这批文献/.test(x.text)), "before=" + beforeChk.join("") + " after=" + afterChk.join(""));
-  if (visualChk !== afterChk[0]) ctx.info("AC68", "观察：只能看的窗口里点勾选框，勾选框的样子变了（" + visualChk + "）但状态没变；重画后会恢复");
+  /* 上一轮报告缺陷 2 的回归：v0.1 里只能看的窗口点勾选框，勾选框的样子会变（勾变成不勾），状态没变，页面重画后才恢复 */
+  ctx.check("AC68", "只能看的窗口里点勾选框：勾选框的样子和状态一致、没有变（上一轮缺陷 2 的回归）", visualChk === afterChk[0] && afterChk[0] === beforeChk[0], "点以前 " + beforeChk[0] + "，点以后状态 " + afterChk[0] + "、样子 " + visualChk);
   p2.takeFileChoosers();
   const n2 = (await p2.toasts()).length;
   await p2.click('[data-act="pick"]'); await p2.wait(500);
@@ -862,7 +895,9 @@ async function blockTooFew(ctx) {
   ctx.check("AC45", "到第 3 步：步骤条上 1、2 已完成，3 当前", steps3[0].cls.includes("done") && steps3[1].cls.includes("done") && steps3[2].cls.includes("cur") && steps3.slice(3).every(s => !/done|cur/.test(s.cls)), steps3.map(s => s.cls).join(","));
   const f3 = await foot(ctx);
   ctx.check("AC45", "第 3 步没做完：「下一步」不可点，旁边写明", f3.disabled && f3.hint.length > 0, JSON.stringify(f3));
-  ctx.info("AC45", "第 3 步「下一步」旁写的字是「" + f3.hint + "」——处理这一步第 3 开发步才做，这句是开发临时的写法，等第 3 步做完再核它是不是写「还差什么」");
+  /* 上一轮报告缺陷 4 的回归：v0.1 第 3 步「下一步」旁写的是「处理这一步还没有做（第 3 开发步做）」这类开发口吻的字；04 的 4.1 要求写「还差什么」 */
+  const step3Text = (await p.eval("document.body.innerText")).replace(/\s+/g, " ");
+  ctx.check("AC45", "第 3 步「下一步」旁写「还差：…」，页面上没有「开发步」这类字（上一轮缺陷 4 的回归）", /^还差[:：]/.test(f3.hint) && !/开发步/.test(f3.hint) && !/开发步/.test(step3Text), "hint=「" + f3.hint + "」；第 3 屏上和「处理」「这一步」有关的字：" + (step3Text.match(/.{0,30}这一步.{0,30}/g) || []).slice(0, 2).join(" ‖ "));
   await p.shot("AC45-" + ctx.name + "-step3-placeholder.png");
   /* AC46 第 3 屏 */
   await p.click("#btnLib"); await p.wait(400);
@@ -894,9 +929,17 @@ async function blockOver60(ctx) {
   const n0 = (await p.toasts()).length;
   const t0 = Date.now();
   await addFiles(ctx, all);
-  const listed = await p.waitFor("document.querySelectorAll('#step2 table tbody tr').length >= 60", 20000);
-  const st0 = await p.state();
-  ctx.info("AC51", "62 个文件选进去，马上列出 " + st0.files.length + " 条（多于 60 的在这一批检查完以后才截）");
+  /* 上一轮报告缺陷 3 的回归：v0.1 先把 62 条全列出来、全部检查完才截到 60。这里从选入开始每 100 毫秒看一次清单条数（最多看 4 秒），记最大值 */
+  let maxListed = 0; const seen = [];
+  for (let i = 0; i < 100; i++) {
+    const n = await p.eval("window.fgm.getState().files.length");
+    if (n > maxListed) maxListed = n;
+    if (!seen.length || seen[seen.length - 1] !== n) seen.push(n);
+    if (n >= 60) break;
+    await p.wait(100);
+  }
+  const listed = maxListed >= 60;
+  ctx.check("AC51", "一次选 62 个：清单从一开始就不超过 60 条（条数变化 " + seen.join("→") + "；上一轮缺陷 3 的回归，v0.1 是先列 62 条再截）", maxListed <= 60 && listed, "最多列出 " + maxListed + " 条");
   await waitChecked(ctx, 180000);
   await p.wait(700);
   const st = await p.state();
@@ -907,13 +950,21 @@ async function blockOver60(ctx) {
   const sorted = [...names].sort();
   const shouldDrop = sorted.slice(60);
   const inList = st.files.map(f => f.name);
-  ctx.check("AC51", "去掉重复的以后按文件名排序，排在前面的 60 个进了清单；没进的是「" + shouldDrop.join(",") + "」；doc-61-copy.pdf 不在", sorted.slice(0, 60).every(n => inList.includes(n)) && shouldDrop.every(n => !inList.includes(n)) && !inList.includes("doc-61-copy.pdf"), "清单最后几个：" + inList.slice(-3).join(","));
+  ctx.check("AC51", "去掉重复的以后按文件名的字符编码顺序排（用户 08:52 裁定），排在前面的 60 个进了清单；没进的是「" + shouldDrop.join(",") + "」；doc-61-copy.pdf 不在", sorted.slice(0, 60).every(n => inList.includes(n)) && shouldDrop.every(n => !inList.includes(n)) && !inList.includes("doc-61-copy.pdf"), "清单最后几个：" + inList.slice(-3).join(","));
   ctx.check("AC51", "提示「一次最多 60 篇，有 1 篇没有加入」", ts.some(t => /一次最多 60 篇，有 1 篇没有加入/.test(t.text)), ts.map(t => t.text).join(" | "));
   ctx.check("AC51", "提示「有 1 个文件重复，只算了一份」", ts.some(t => /有 1 个文件重复，只算了一份/.test(t.text)));
   const kpi = await p.text("#step2 .kpis");
   ctx.check("AC51", "顶部显示「60 已加入」", /60\s*已加入/.test(kpi), kpi);
   await p.eval("window.scrollTo(0, 0)"); await p.wait(200);
   await p.shot("AC51-" + ctx.name + "-over-60.png");
+  /* 代定 ③（主会话 2026-12-01 08:58，待用户确认）：清单里已有的篇数算在 60 篇里，多于 60 时放得下的 = 60 减去已有篇数，已有的不挤出去。
+     清单已满 60 条时再加 1 篇内容新的 PDF，只记观察，不计通过不过 */
+  {
+    const n1 = (await p.toasts()).length;
+    await addFiles(ctx, [ctx.data.dupA]); await waitChecked(ctx, 60000); await p.wait(500);
+    const st61 = await p.state(); const inList61 = st61.files.map(f => f.name); const ts61 = (await p.toasts()).slice(n1);
+    ctx.info("AC51", "观察（代定 ③）：清单已满 60 条时再加 1 篇新的 same-content-one.pdf → 清单 " + st61.files.length + " 条，原来的 60 篇都还在：" + inList.every(n => inList61.includes(n)) + "，新加的进了：" + inList61.includes("same-content-one.pdf") + "；提示：" + ts61.map(t => t.text).join(" | "));
+  }
   /* AC49 ③ 的另一种：关闭整个浏览器。无头浏览器里用 CDP 的 Browser.close 退出不会跑 pagehide（Chrome、Edge 都一样，
      测试前用最简单的页面试过），所以这里只记观察，不算通过不过；真的关掉浏览器窗口再打开要人手验 */
   await waitSaved(ctx);
@@ -930,6 +981,50 @@ async function blockOver60(ctx) {
   const counts = await np.idbCounts();
   ctx.info("AC49", "用 CDP 让无头浏览器正常退出（Browser.close）再打开：step=" + s.step + " files=" + s.files.length + " docs=" + counts.docs + "。无头浏览器的 Browser.close 不跑 pagehide（页面收不到关闭通知，按 P14 方案一的结果会留到下一次），这和真的关掉浏览器窗口不同，要人手验");
   await np.shot("AC49-" + ctx.name + "-cdp-browser-close-then-reopen.png");
+}
+
+/* ---------- 10b. AC02 / AC79：04 v0.5 的 P5「整篇合计」乱码判定（7 个小 PDF，make-data.js 的 garbled/） ----------
+   预期来自 04 v0.5 的 P5 和测试对它的理解（p5.js 文件头的说明），不看实现。 */
+const GARBLE_EXPECT = {
+  "whole-garbled-pages-fine.pdf": { status: "需识别", reason: "读出来的文字是乱码", ocrPages: 2, note: "按页看每页都正常（可读 ≥ 50、坏字符 0），整篇符号 60/190 = 31.6% 过了三成 → 整篇乱码，2 页都要识别" },
+  "whole-exactly-30.pdf": { status: "需识别", reason: "读出来的文字是乱码", ocrPages: 1, note: "70 个字母加 30 个符号，整篇刚好三成；「三成以上」含三成 → 整篇乱码" },
+  "whole-under-30.pdf": { status: "能读出文字", reason: null, ocrPages: 0, note: "72 个字母加 28 个符号 = 28%，不到三成 → 能读出文字" },
+  "scan-page-numbers-only.pdf": { status: "需识别", reason: "每一页都是图片", ocrPages: 2, note: "文字层只有页码「- 1 -」「- 2 -」（扫描件常见）：每页可读 1 个不到 50 → 读不出；整篇符号占 2/3，但 P5 先写逐页判定，原因应是「每一页都是图片」不是「乱码」" },
+  "normal-text-control.pdf": { status: "能读出文字", reason: null, ocrPages: 0, note: "对照组：100 个字母加 10 个符号 = 9% → 能读出文字" },
+  "partial-one-short-page.pdf": { status: "能读出文字", reason: null, ocrPages: 1, note: "第 1 页正常、第 2 页只有 10 个字母 → 能读出文字，有 1 页需识别" },
+  "replacement-40-percent.pdf": { status: "需识别", reason: "读出来的文字是乱码", ocrPages: 1, note: "60 个字母加 40 个替换符：按页坏字符 40% 不到一半，不按页判乱码；整篇符号过三成 → 整篇乱码（替换符属于「字母、数字、汉字以外的字符」）" },
+};
+async function blockGarbledRule(ctx) {
+  const p = ctx.page;
+  const files = Object.values(ctx.data.garbled);
+  const n0 = (await p.toasts()).length;
+  const t0 = Date.now();
+  await addFiles(ctx, files);
+  await waitChecked(ctx, 60000); await p.wait(500);
+  const st = await p.state();
+  const rowsNow = await rows(ctx);
+  const detail = []; let okWeb = 0, okP5 = 0, okRow = 0;
+  for (const f of st.files) {
+    const name = base(f.name), exp = GARBLE_EXPECT[name];
+    const pages = []; for (let i = 1; i <= f.pageCount; i++) pages.push(await pageText(ctx, f.id, i));
+    const c = classifyDoc(pages);
+    const row = rowsNow.find(r => r.id === f.id) || {};
+    const webOk = !!exp && f.status === exp.status && (f.reason || null) === exp.reason && f.ocrPageCount === exp.ocrPages && f.pageCount === (pages.length);
+    const p5Ok = c.status === f.status && (c.reason || null) === (f.reason || null) && c.ocrPages.length === f.ocrPageCount;
+    const rowOk = !!exp && row.status === exp.status && (exp.status === "需识别" ? String(row.reason || "").includes(exp.reason) : (exp.ocrPages ? /有 \d+ 页需识别/.test(row.reason || "") : !/需识别/.test(row.reason || "")));
+    if (webOk) okWeb++; if (p5Ok) okP5++; if (rowOk) okRow++;
+    detail.push({ name, expect: exp, web: { status: f.status, reason: f.reason, pageCount: f.pageCount, ocrPageCount: f.ocrPageCount }, rowText: { status: row.status, reason: row.reason }, p5: { status: c.status, reason: c.reason, by: c.by, ocrPages: c.ocrPages, symbolRatio: Number(c.symbolRatio.toFixed(4)), total: c.total }, page1: (pages[0] || "").slice(0, 60), repl: pages.reduce((s, t) => s + pageStats(t).repl, 0) });
+  }
+  fs.writeFileSync(path.join(ctx.evidence, "AC02-" + ctx.name + "-garbled-rule.json"), JSON.stringify(detail, null, 1), "utf8");
+  ctx.check("AC02", "7 个新规则用的小 PDF 一次选入，" + ((Date.now() - t0) / 1000).toFixed(1) + " 秒检查完，清单 " + st.files.length + " 条", st.files.length === 7, "清单 " + st.files.length + " 条");
+  for (const d of detail) ctx.check("AC02", "新规则「" + d.name + "」：" + (d.expect ? d.expect.note : "没有预期") + " → 网页「" + d.web.status + "」「" + (d.web.reason || "") + "」要识别 " + d.web.ocrPageCount + "/" + d.web.pageCount + " 页；独立重算 by=" + d.p5.by + " 整篇符号占 " + d.p5.symbolRatio + "，网页读出的替换符 " + d.repl + " 个", !!(d.expect && d.web.status === d.expect.status && (d.web.reason || null) === d.expect.reason && d.web.ocrPageCount === d.expect.ocrPages), d.expect ? "预期「" + d.expect.status + "」「" + (d.expect.reason || "") + "」要识别 " + d.expect.ocrPages + " 页" : "没有预期");
+  ctx.check("AC02", "7 个新规则用例按 P5 独立重算（p5.js），状态、原因、要识别的页数都和网页一致", okP5 === 7 && st.files.length === 7, okP5 + "/7；明细 AC02-" + ctx.name + "-garbled-rule.json");
+  ctx.check("AC02", "7 个新规则用例清单上写的都对（需识别的写原因，只有部分页的写「有 N 页需识别」，其余不带「需识别」）", okRow === 7, okRow + "/7；" + detail.map(d => d.name.slice(0, 12) + "=" + d.rowText.status + "「" + d.rowText.reason + "」").join("; "));
+  ctx.check("AC79", "新规则用例里出现的原因用词仍只有「每一页都是图片」「读出来的文字是乱码」两种、「有 N 页需识别」", st.files.every(f => f.status !== "需识别" || ["每一页都是图片", "读出来的文字是乱码"].includes(f.reason)) && rowsNow.every(r => r.status === "需识别" ? /^(每一页都是图片|读出来的文字是乱码)$/.test((r.reason || "").trim()) : !/每一页都是图片|读出来的文字是乱码/.test(r.reason || "")), rowsNow.map(r => r.status + "「" + r.reason + "」").join("; "));
+  const kpi = await p.text("#step2 .kpis");
+  ctx.check("AC01", "清单上方显示「7 已加入 7 已勾选 3 能读出文字 4 需识别」", /7\s*已加入/.test(kpi) && /3\s*能读出文字/.test(kpi) && /4\s*需识别/.test(kpi), kpi);
+  await p.eval("window.scrollTo(0, 0)"); await p.wait(200);
+  await p.shot("AC02-" + ctx.name + "-garbled-rule.png");
 }
 
 /* ---------- 11. AC67 网络请求汇总 ---------- */
@@ -959,6 +1054,7 @@ export async function runAll(ctx) {
     async c => { await freshPage(c, "boundaries"); await blockBoundaries(c); },
     async c => { await freshPage(c, "toofew"); await blockTooFew(c); },
     async c => { await freshPage(c, "over60"); await blockOver60(c); },
+    async c => { await freshPage(c, "garbled"); await blockGarbledRule(c); },
     blockNetwork];
   for (const b of blocks) { await b(ctx); }
 }

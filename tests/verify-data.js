@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { makeData } from "./make-data.js";
 import { PDFTOTEXT, EVIDENCE_DIR } from "./drive.js";
+import { classifyDoc, pageStats } from "./p5.js";
 
 function pdftotext(args) {
   const r = spawnSync(PDFTOTEXT, ["-enc", "UTF-8", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -85,7 +86,31 @@ results.folder = { dir: d.folder, entries: fs.readdirSync(d.folder) };
 results.longName = { name: path.basename(d.longName), length: path.basename(d.longName).length };
 say("【超长文件名】" + results.longName.length + " 个字符");
 
-results.allOk = encOk && results.small.readable === 61 && results.small.distinct.size === 61 && sameHash && results.broken.garbage.status !== 0 && results.broken.fake.status !== 0;
+/* 7 给 04 v0.5 的 P5「整篇合计」乱码判定用的 7 个小 PDF：用 pdftotext 读出来、按 p5.js 判一次，看是不是设计的样子。
+     预期和 scenarios.js 的 GARBLE_EXPECT 一样（来自 04 的 P5）。网页里用的是 pdf.js，读出的字符数可能略有不同，这里只核 pdftotext 这一边 */
+say("");
+say("【乱码判定用的 7 个小 PDF】（pdftotext 读出，按 p5.js 判）");
+const GARBLE_EXPECT = {
+  wholePagesFine: ["需识别", "读出来的文字是乱码", 2], wholeExactly30: ["需识别", "读出来的文字是乱码", 1], wholeUnder30: ["能读出文字", "", 0],
+  scanPageNumbers: ["需识别", "每一页都是图片", 2], normalControl: ["能读出文字", "", 0], partialShort: ["能读出文字", "", 1], replacement40: ["需识别", "读出来的文字是乱码", 1],
+};
+results.garbled = {}; let garbledOk = 0;
+for (const [k, f] of Object.entries(d.garbled)) {
+  const r = pdftotext([f, "-"]);
+  const pages = r.out.split("\f"); if (pages.length && pages[pages.length - 1].trim() === "") pages.pop();
+  const c = classifyDoc(pages);
+  const exp = GARBLE_EXPECT[k];
+  const repl = pages.reduce((s, t) => s + pageStats(t).repl, 0);
+  /* replacement-40-percent.pdf：poppler 会把连续的相同字符合并，pdftotext 读出的替换符不到 40 个，按 pdftotext 判不到乱码；
+     所以这一条只核「/uniFFFD 的映射有效（读出至少 1 个替换符）、60 个字母都在」，判定的那一边由网页（pdf.js）和 scenarios.js 验 */
+  const ok = k === "replacement40" ? (repl >= 1 && c.total.readable === 60 && r.status === 0) : (c.status === exp[0] && c.reason === exp[1] && c.ocrPages.length === exp[2]);
+  if (ok) garbledOk++;
+  results.garbled[k] = { file: path.basename(f), size: fs.statSync(f).size, pdftotextStatus: r.status, pages: pages.length, status: c.status, reason: c.reason, ocrPages: c.ocrPages, by: c.by, symbolRatio: Number(c.symbolRatio.toFixed(4)), total: c.total, repl, ok };
+  say("  " + path.basename(f).padEnd(30) + pages.length + " 页  pdftotext 退出码 " + r.status + "，非空白 " + c.total.nonWS + "、可读 " + c.total.readable + "、坏字符 " + c.total.bad + "（替换符 " + repl + "），整篇符号占 " + c.symbolRatio.toFixed(3) + " → " + c.status + (c.reason ? "「" + c.reason + "」" : "") + " by=" + c.by + " → " + (ok ? "符合设计" : "不符合设计"));
+}
+say("  结论：" + garbledOk + "/7 符合设计（replacement-40-percent.pdf 只核 pdftotext 读出至少 1 个替换符、60 个字母都在：poppler 会把连续的相同字符合并，按 pdftotext 判不到乱码；网页里 pdf.js 读出多少、怎么判，由 scenarios.js 验）");
+
+results.allOk = encOk && results.small.readable === 61 && results.small.distinct.size === 61 && sameHash && results.broken.garbage.status !== 0 && results.broken.fake.status !== 0 && garbledOk === 7;
 say("");
 say("总结论：" + (results.allOk ? "数据都符合要求" : "有数据不符合要求，看上面"));
 fs.mkdirSync(EVIDENCE_DIR, { recursive: true });

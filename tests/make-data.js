@@ -9,7 +9,16 @@
      folder-with-pdf/inner.pdf                     文件夹
      dup/A1-copy-same-bytes.pdf                    样本 A1 的字节完全相同的副本（名字不同）
      many/doc-01.pdf … doc-61.pdf（内容各不相同）+ doc-61-copy.pdf（和 doc-61 字节相同）+ 一个超长文件名
-   小 PDF 是这里手写的（一页、Helvetica、一行字），不依赖任何库。 */
+     garbled/*.pdf                                   给 04 v0.5 的 P5「整篇合计」乱码判定用的 7 个小 PDF（v0.2 加）：
+         whole-garbled-pages-fine.pdf     2 页，每页按页看都正常（可读 ≥ 50、坏字符 0），整篇符号占 31.6% → 整篇乱码
+         whole-exactly-30.pdf             1 页，70 个字母 + 30 个符号，整篇符号刚好三成 → 「三成以上」含三成，整篇乱码
+         whole-under-30.pdf               1 页，72 个字母 + 28 个符号，整篇 28% → 不到三成，能读出文字
+         scan-page-numbers-only.pdf       2 页，文字层只有页码「- 1 -」「- 2 -」（扫描件常见）→ 每页读不出，原因是「每一页都是图片」
+         normal-text-control.pdf          1 页，100 个字母 + 10 个符号，整篇 9% → 能读出文字（对照组）
+         partial-one-short-page.pdf       2 页，第 1 页正常、第 2 页只有 10 个字母 → 能读出文字，有 1 页需识别
+         replacement-40-percent.pdf       1 页，60 个字母 + 40 个替换符 U+FFFD（用 Differences 把字符 A 映射到 /uniFFFD）→ 每页坏字符 40% 不到一半，
+                                         整篇符号 40% → 整篇乱码（看替换符算不算「字母、数字、汉字以外的字符」）
+   小 PDF 是这里手写的（Helvetica，不依赖任何库）。 */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -28,6 +37,40 @@ export function simplePdf(text) {
     "<< /Length " + content.length + " >>\nstream\n" + content + "endstream",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
+  let out = "%PDF-1.4\n";
+  const offsets = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += (i + 1) + " 0 obj\n" + o + "\nendobj\n"; });
+  const xref = out.length;
+  out += "xref\n0 " + (objs.length + 1) + "\n0000000000 65535 f \n";
+  for (const off of offsets) out += String(off).padStart(10, "0") + " 00000 n \n";
+  out += "trailer\n<< /Size " + (objs.length + 1) + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n";
+  return Buffer.from(out, "latin1");
+}
+
+/* 多页的小 PDF：pages 是每页的文字（"\n" 分行），10 号 Helvetica、WinAnsiEncoding（ASCII 的标点符号按原样读出）。
+   differences 给了就写进字体的 /Encoding /Differences（给替换符 U+FFFD 用）。 */
+export function textPdf(pages, { differences = null } = {}) {
+  const esc = s => s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  const objs = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    null, /* Pages，下面填 */
+  ];
+  const kids = [];
+  for (const text of pages) {
+    const lines = String(text).split("\n");
+    let content = "BT /F1 10 Tf 50 750 Td\n";
+    lines.forEach((ln, i) => { if (i) content += "0 -14 Td\n"; content += "(" + esc(ln) + ") Tj\n"; });
+    content += "ET\n";
+    const pageRef = objs.length + 1, contentRef = objs.length + 2, fontRef = 0;
+    kids.push(pageRef + " 0 R");
+    objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 FONTREF >> >> /Contents " + contentRef + " 0 R >>");
+    objs.push("<< /Length " + Buffer.byteLength(content, "latin1") + " >>\nstream\n" + content + "endstream");
+  }
+  const fontRef = objs.length + 1;
+  const enc = differences ? "<< /BaseEncoding /WinAnsiEncoding /Differences [" + differences + "] >>" : "/WinAnsiEncoding";
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " + enc + " >>");
+  objs[1] = "<< /Type /Pages /Kids [" + kids.join(" ") + "] /Count " + pages.length + " >>";
+  for (let i = 0; i < objs.length; i++) if (typeof objs[i] === "string") objs[i] = objs[i].replace(/FONTREF/g, fontRef + " 0 R");
   let out = "%PDF-1.4\n";
   const offsets = [];
   objs.forEach((o, i) => { offsets.push(out.length); out += (i + 1) + " 0 obj\n" + o + "\nendobj\n"; });
@@ -111,10 +154,33 @@ export async function makeData(dir) {
   const longName = path.join(manyDir, "L".repeat(48) + "-" + "very-long-file-name-".repeat(5) + ".pdf");
   fs.writeFileSync(longName, simplePdf("A document with a very long file name for the truncation check."));
 
+  /* 给 04 v0.5 的 P5「整篇合计」乱码判定用的 7 个小 PDF（v0.2 加）。符号用 ! @ # $ % & * + = ?（WinAnsi 里就在 ASCII 位置）。
+     期望的判定写在 scenarios.js（测试的预期来自 04 的 P5，不写在这里） */
+  const garbledDir = mk(p("garbled"));
+  const L = n => "abcdefghij".repeat(Math.ceil(n / 10)).slice(0, n);           /* n 个字母 */
+  const S = n => "!@#$%&*+=?".repeat(Math.ceil(n / 10)).slice(0, n);            /* n 个符号 */
+  const garbled = {
+    wholePagesFine: p("garbled", "whole-garbled-pages-fine.pdf"),
+    wholeExactly30: p("garbled", "whole-exactly-30.pdf"),
+    wholeUnder30: p("garbled", "whole-under-30.pdf"),
+    scanPageNumbers: p("garbled", "scan-page-numbers-only.pdf"),
+    normalControl: p("garbled", "normal-text-control.pdf"),
+    partialShort: p("garbled", "partial-one-short-page.pdf"),
+    replacement40: p("garbled", "replacement-40-percent.pdf"),
+  };
+  fs.writeFileSync(garbled.wholePagesFine, textPdf([L(80) + " " + S(10), L(50) + " " + S(50)]));
+  fs.writeFileSync(garbled.wholeExactly30, textPdf([L(70) + " " + S(30)]));
+  fs.writeFileSync(garbled.wholeUnder30, textPdf([L(72) + " " + S(28)]));
+  fs.writeFileSync(garbled.scanPageNumbers, textPdf(["- 1 -", "- 2 -"]));
+  fs.writeFileSync(garbled.normalControl, textPdf([L(100) + " " + S(10)]));
+  fs.writeFileSync(garbled.partialShort, textPdf([L(100), L(10)]));
+  /* 字符 A（编码 65）映射到字形 uniFFFD，读出来是替换符 U+FFFD；60 个 b + 40 个 A */
+  fs.writeFileSync(garbled.replacement40, textPdf(["b".repeat(60) + "A".repeat(40)], { differences: "65 /uniFFFD" }));
+
   return {
     dir, notPdf, encrypted, encryptedPassword: fx["encrypted.pdf"].password, fixtures: fx, broken, big, folder,
-    a1copy, dupA, dupB, many, dup61, longName, samples,
-    sizes: Object.fromEntries(Object.entries({ ...notPdf, encrypted, ...broken, ...big, a1copy, dupA, dupB, longName }).map(([k, f]) => [k, fs.statSync(f).size])),
+    a1copy, dupA, dupB, many, dup61, longName, samples, garbled,
+    sizes: Object.fromEntries(Object.entries({ ...notPdf, encrypted, ...broken, ...big, a1copy, dupA, dupB, longName, ...garbled }).map(([k, f]) => [k, fs.statSync(f).size])),
   };
 }
 
@@ -124,5 +190,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const d = await makeData(dir);
   console.log("测试数据目录：" + d.dir);
   for (const [k, v] of Object.entries(d.sizes)) console.log("  " + k.padEnd(10) + String(v).padStart(12) + "  " + v);
-  console.log("  61 个小 PDF 在 many/，带密码的 PDF 密码：" + d.encryptedPassword);
+  console.log("  61 个小 PDF 在 many/，7 个乱码判定用的小 PDF 在 garbled/，带密码的 PDF 密码：" + d.encryptedPassword);
 }
