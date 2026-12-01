@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classifyPage, classifyDocument, extractPdfText, itemsToText,
-  READ_STATUS, OCR_REASON, MIN_READABLE_CHARS, GARBLED_RATIO,
+  READ_STATUS, OCR_REASON, MIN_READABLE_CHARS, GARBLED_RATIO, SYMBOL_RATIO,
 } from "../../web/app/core/pdf-text.js";
 import { sha256Hex } from "../../web/app/core/fingerprint.js";
 import { makeFixtures } from "../fixtures/make-fixtures.js";
@@ -140,6 +140,108 @@ test("classifyDocument：每页的统计带在 pages 里", () => {
   assert.equal(r.pages[0].page, 1);
   assert.equal(r.pages[0].kind, "text");
   assert.equal(r.pages[0].readable, EN.replace(/[ .]/g, "").length);
+});
+
+/* ---------- classifyDocument：整篇合计的乱码判定（04 v0.5 给 P5 加的一条；按页的判定在前面，整篇的在后） ---------- */
+
+test("classifyDocument：整篇合计，字母数字汉字以外的字符刚好三成也算乱码（需识别，原因「读出来的文字是乱码」）", () => {
+  /* 按页看这一页正常：70 个字母、没有坏字符；但 30 个符号正好占非空白字符的三成 */
+  const r = classifyDocument([{ page: 1, text: repeat("a", 70) + repeat("-", 30) }]);
+  assert.equal(r.pages[0].kind, "text");
+  assert.equal(r.status, "需识别");
+  assert.equal(r.reason, "读出来的文字是乱码");
+  assert.equal(r.by, "whole");
+  assert.equal(r.symbolRatio, SYMBOL_RATIO);
+  assert.deepEqual(r.ocrPages, [1]);
+  assert.equal(r.ocrPageCount, 1);
+  /* 标点和坏字符合起来算：15 个符号加 15 个替换符也是三成（替换符按页不到一半，这一页按页仍算正常） */
+  const mixed = classifyDocument([{ page: 1, text: repeat("a", 70) + repeat("-", 15) + repeat(cp(0xFFFD), 15) }]);
+  assert.equal(mixed.pages[0].kind, "text");
+  assert.equal(mixed.pages[0].bad, 15);
+  assert.equal(mixed.status, "需识别");
+  assert.equal(mixed.reason, "读出来的文字是乱码");
+  assert.equal(mixed.symbolRatio, SYMBOL_RATIO);
+});
+
+test("classifyDocument：整篇合计，不到三成不算乱码；超过三成算", () => {
+  const under = classifyDocument([{ page: 1, text: repeat("a", 71) + repeat("-", 29) }]);
+  assert.equal(under.status, "能读出文字");
+  assert.equal(under.reason, null);
+  assert.equal(under.by, null);
+  assert.ok(under.symbolRatio < SYMBOL_RATIO);
+  assert.deepEqual(under.ocrPages, []);
+  const over = classifyDocument([{ page: 1, text: repeat("a", 69) + repeat("-", 31) }]);
+  assert.equal(over.status, "需识别");
+  assert.equal(over.reason, "读出来的文字是乱码");
+  assert.equal(over.by, "whole");
+  assert.ok(over.symbolRatio > SYMBOL_RATIO);
+});
+
+test("classifyDocument：按页每一页都不乱，但整篇合计超过三成，整篇算乱码，每一页都按要识别算", () => {
+  /* 三页按页看都正常：符号分别占 20%、45%、45%，都没有坏字符，可读字符都够 50 个；合起来 110/300 ≈ 36.7% */
+  const texts = [repeat("a", 80) + repeat("-", 20), repeat("b", 55) + repeat("-", 45), repeat("c", 55) + repeat("-", 45)];
+  const r = classifyDocument(texts.map((text, i) => ({ page: i + 1, text })));
+  assert.deepEqual(r.pages.map(p => p.kind), ["text", "text", "text"]);
+  assert.equal(r.status, "需识别");
+  assert.equal(r.reason, "读出来的文字是乱码");
+  assert.equal(r.by, "whole");
+  assert.ok(r.symbolRatio > SYMBOL_RATIO && r.symbolRatio < 0.5);
+  assert.deepEqual(r.ocrPages, [1, 2, 3]);
+  assert.equal(r.ocrPageCount, 3);
+  /* pages 里每一页的 kind 仍是按页的结果，没有被改写成 garbled */
+  assert.equal(r.pages[1].kind, "text");
+});
+
+test("classifyDocument：按页正常、整篇也正常，不算乱码；空清单、整篇一个字都没有也不算", () => {
+  const zh = "本文利用工业企业层面数据，识别工业机器人应用对制造业就业的影响。研究发现，生成式人工智能应用显著降低了岗位平均薪资。";
+  const r = classifyDocument([{ page: 1, text: EN }, { page: 2, text: zh }]);
+  assert.equal(r.status, "能读出文字");
+  assert.equal(r.reason, null);
+  assert.equal(r.by, null);
+  /* 符号只有 EN 的 3 个句号和中文的 4 个标点 */
+  const readable = EN.replace(/[ .]/g, "").length + zh.replace(/[，。]/g, "").length;
+  assert.equal(r.symbolRatio, 7 / (readable + 7));
+  assert.ok(r.symbolRatio < SYMBOL_RATIO);
+  assert.deepEqual(r.ocrPages, []);
+  const empty = classifyDocument([]);
+  assert.equal(empty.status, "能读出文字");
+  assert.equal(empty.symbolRatio, 0);
+  const noText = classifyDocument([{ page: 1, text: "" }, { page: 2, text: null }, { page: 3, text: " \n\t " }]);
+  assert.equal(noText.status, "需识别");
+  assert.equal(noText.reason, "每一页都是图片");
+  assert.equal(noText.by, "page");
+  assert.equal(noText.symbolRatio, 0);
+});
+
+test("classifyDocument：每一页都读不出文字、整篇符号又超过三成（比如每页只剩页码），按页的判定优先，原因写「每一页都是图片」", () => {
+  /* 每页只有「- 1 -」这种页码：1 个数字、2 个符号。按页可读字符不到 50 算读不出；整篇符号占 2/3，但它是扫描件不是乱码 */
+  const r = classifyDocument([{ page: 1, text: "- 1 -" }, { page: 2, text: "- 2 -" }, { page: 3, text: "- 3 -" }]);
+  assert.ok(r.symbolRatio > SYMBOL_RATIO);
+  assert.equal(r.status, "需识别");
+  assert.equal(r.reason, "每一页都是图片");
+  assert.equal(r.by, "page");
+  assert.deepEqual(r.ocrPages, [1, 2, 3]);
+});
+
+test("classifyDocument：每一页按页都乱码、整篇也超过三成，写「读出来的文字是乱码」；一半读不出一半乱码一样多时写「每一页都是图片」；只有一部分页坏、整篇超过三成的按整篇算", () => {
+  const g = () => repeat("a", 60) + repeat(cp(0xFFFD), 60);
+  const allGarbled = classifyDocument([{ page: 1, text: g() }, { page: 2, text: g() }]);
+  assert.equal(allGarbled.reason, "读出来的文字是乱码");
+  assert.equal(allGarbled.by, "page");
+  assert.equal(allGarbled.symbolRatio, 0.5);
+  /* 一页乱码（符号占一半）、一页读不出：按页的规则一样多写「每一页都是图片」，整篇合计 50% 也不改这个原因 */
+  const tie = classifyDocument([{ page: 1, text: g() }, { page: 2, text: "" }]);
+  assert.equal(tie.symbolRatio, 0.5);
+  assert.equal(tie.reason, "每一页都是图片");
+  assert.equal(tie.by, "page");
+  assert.deepEqual(tie.ocrPages, [1, 2]);
+  /* 一页按页乱码、一页按页正常、一页读不出：不是每一页都坏，整篇合计 100/220 ≈ 45.5%，按整篇算乱码，正常的那页也要识别 */
+  const partial = classifyDocument([{ page: 1, text: g() }, { page: 2, text: repeat("b", 60) + repeat("-", 40) }, { page: 3, text: "" }]);
+  assert.deepEqual(partial.pages.map(p => p.kind), ["garbled", "text", "unreadable"]);
+  assert.equal(partial.reason, "读出来的文字是乱码");
+  assert.equal(partial.by, "whole");
+  assert.deepEqual(partial.ocrPages, [1, 2, 3]);
+  assert.equal(partial.ocrPageCount, 3);
 });
 
 test("itemsToText：项与项之间加空格，行末加换行", () => {

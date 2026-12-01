@@ -194,15 +194,15 @@ export async function run(page, env) {
   const pages = s.files.reduce((a, f) => a + f.pageCount, 0);
   const nText = s.files.filter(f => f.status === "能读出文字").length, nOcr = s.files.filter(f => f.status === "需识别").length;
   check("58 篇都检查完：清单 58 条", s.files.length === 58 && s.checking === 0, parseSec + " 秒");
-  check("读取状态：50 篇能读出文字、8 篇需识别（和第一段 Node 里的结果一致）", nText === 50 && nOcr === 8, nText + " / " + nOcr);
+  check("读取状态：49 篇能读出文字、9 篇需识别（和第一段 Node 里的结果、01 的检查结果一致）", nText === 49 && nOcr === 9, nText + " / " + nOcr);
   check("页数合计 1947（和第一段一致，N18 按 pdf.js 的 24 页）", pages === 1947, String(pages));
   const n17 = byCode(s, "N17"), n25 = byCode(s, "N25"), n01 = byCode(s, "N01"), w08 = byCode(s, "W08");
   check("N17 至 N25「需识别」原因「每一页都是图片」", n17.status === "需识别" && n17.reason === "每一页都是图片" && n25.status === "需识别" && n25.reason === "每一页都是图片");
-  check("N01 按 P5 字面规则是「能读出文字」（第一段已报，待裁定）", n01.status === "能读出文字", n01.status);
+  check("N01「需识别」原因「读出来的文字是乱码」（04 v0.5 整篇合计的规则），11 页都按要识别算", n01.status === "需识别" && n01.reason === "读出来的文字是乱码" && n01.pageCount === 11 && n01.ocrPageCount === 11, n01.status + "：" + n01.reason + "，要识别 " + n01.ocrPageCount + " / " + n01.pageCount + " 页");
   check("W08 写「有 1 页需识别」", w08.status === "能读出文字" && w08.ocrPageCount === 1);
   check("每条都有指纹", s.files.every(f => /^[0-9a-f]{64}$/.test(f.sha256)));
   const step2 = await text(page, "#step2");
-  check("「需识别」那一段只写原因，没有编造的钱和时间", has(step2, "8 篇读不出文字，标为「需识别」") && has(step2, "共 157 页") && !has(step2, "大约要多花") && !has(step2, " 元"));
+  check("「需识别」那一段只写原因，没有编造的钱和时间", has(step2, "9 篇读不出文字，标为「需识别」") && has(step2, "每一页都是图片，或者读出来的文字是乱码") && has(step2, "共 168 页") && !has(step2, "大约要多花") && !has(step2, " 元"));
   check("「开始分析」可以点", !(await page.eval("document.querySelector('[data-act=\"start\"]').disabled")));
   const clips = await page.clips("10-upload-58", 1400);
   check("长页面截图 " + clips.names.length + " 段（要自己看）", true, "页面高 " + clips.full);

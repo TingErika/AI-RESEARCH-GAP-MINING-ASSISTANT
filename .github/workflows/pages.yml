@@ -1,0 +1,43 @@
+# 把仓库里 web/ 目录发布成网页（GitHub Pages）。
+# 仓库设置里 Pages 的来源已经选了「GitHub Actions」，所以要有这个文件，推送以后网页才会发布。
+# 往 main 分支推送时自动跑；也可以在仓库的 Actions 页面点「Run workflow」手动触发。
+# 用的是 GitHub 官方的四个动作；路径填 web（网页的静态文件都在仓库的 web/ 目录下，发布以后的网址形如 https://账号名.github.io/仓库名/）。
+name: 发布网页到 GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 权限只给发布 Pages 必须的：代码仓库只读；pages 可写；id-token 可写（deploy-pages 用它换取部署凭证）
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一时刻只跑一个发布；新的推送来了，就取消还没跑完的那一次
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Pages
+        uses: actions/configure-pages@v5
+
+      - name: 打包 web 目录
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+      - name: 发布
+        id: deployment
+        uses: actions/deploy-pages@v4

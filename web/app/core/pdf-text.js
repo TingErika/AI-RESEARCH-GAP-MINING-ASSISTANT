@@ -23,11 +23,14 @@ export const PROBLEM_TEXT = Object.freeze({
   broken: "文件不完整，或者不是有效的 PDF，打不开",
 });
 
-/* ---------- P5 的两个数字 ---------- */
+/* ---------- P5 的三个数字 ---------- */
 /* 可读的字符不到 50 个，这一页算读不出文字 */
 export const MIN_READABLE_CHARS = 50;
 /* 替换符、私有区字符、控制字符加起来占到一半以上，这一页算乱码 */
 export const GARBLED_RATIO = 0.5;
+/* 整篇合计，字母、数字、汉字以外的字符（标点、各种符号，坏字符也算在内）占到非空白字符的三成以上（含三成），整篇也算乱码
+   （04 v0.5 加的一条，为了抓住 N01 这种随机字母加符号、没有汉字的乱码）。判定时用整数比「符号数 × 10 ≥ 非空白字符数 × 3」，不受小数误差影响 */
+export const SYMBOL_RATIO = 0.3;
 
 const READABLE_RE = /^[\p{L}\p{N}]$/u;       /* 字母、数字、汉字（汉字属于字母类） */
 const WS_RE = /\s/u;
@@ -78,22 +81,37 @@ export function classifyPage(text) {
 }
 
 /* 整篇的判定（P5）。pages: [{ page: 页码（从 1 起）, text: 这一页的文字或 null }]
-   - 每一页都读不出文字或乱码：整篇「需识别」，原因写「每一页都是图片」（全部读不出文字）
+   先按页判，再按整篇判，顺序是：
+   ① 每一页都读不出文字或乱码（按页的规则）：整篇「需识别」，原因写「每一页都是图片」（全部读不出文字）
      或「读出来的文字是乱码」（全部乱码）；两种都有的，按多的那种写，一样多写「每一页都是图片」。
-   - 只有一部分页是这样：整篇仍算「能读出文字」，ocrPages 是要识别的页码，清单里写「有 N 页需识别」 */
+   ② 不是每一页都坏，但整篇合计：把每一页读出的文字合在一起，非空白字符里字母、数字、汉字以外的字符
+     （标点符号、各种符号，替换符、私有区字符、控制字符这些坏字符也算）占到三成以上（含三成）：
+     整篇「需识别」，原因写「读出来的文字是乱码」，每一页都按要识别算（ocrPages 是全部页码）。
+   ③ 都不是：整篇「能读出文字」，ocrPages 是按页要识别的页码，清单里写「有 N 页需识别」。
+   为什么①在②前面：每一页都已经按页判出结果时，用按页的原因更准。例如扫描件的文字层只剩页码「- 1 -」，
+   整篇符号占比很高，但它是图片不是乱码；每一页都按页判成乱码的，两条规则结论相同，不冲突。
+   返回 { status, reason, by: "page" | "whole" | null（整篇是哪一条判出来的）, symbolRatio（整篇符号占比）,
+          pageCount, ocrPages, ocrPageCount, pages }。
+   pages 里每一页的 kind 仍是按页的结果，整篇乱码（②）不改写它。 */
 export function classifyDocument(pages) {
   const list = Array.isArray(pages) ? pages : [];
   const infos = list.map(p => ({ page: p.page, ...classifyPage(p.text) }));
   const badInfos = infos.filter(i => i.kind !== "text");
-  const ocrPages = badInfos.map(i => i.page);
-  const base = { pageCount: list.length, ocrPages, ocrPageCount: ocrPages.length, pages: infos };
+  const totals = infos.reduce((t, i) => ({ readable: t.readable + i.readable, bad: t.bad + i.bad, other: t.other + i.other }), { readable: 0, bad: 0, other: 0 });
+  const nonWs = totals.readable + totals.bad + totals.other;   /* 整篇的非空白字符数 */
+  const symbols = totals.bad + totals.other;                   /* 字母、数字、汉字以外的字符数 */
+  const symbolRatio = nonWs ? symbols / nonWs : 0;
+  const wholeGarbled = nonWs > 0 && symbols * 10 >= nonWs * 3;   /* 即 symbolRatio >= SYMBOL_RATIO */
   if (list.length && badInfos.length === list.length) {
     const garbled = badInfos.filter(i => i.kind === "garbled").length;
     const unreadable = badInfos.length - garbled;
     const reason = garbled === 0 || unreadable >= garbled ? OCR_REASON.IMAGE : OCR_REASON.GARBLED;
-    return { ...base, status: READ_STATUS.NEED_OCR, reason };
+    return { status: READ_STATUS.NEED_OCR, reason, by: "page", symbolRatio, pageCount: list.length, ocrPages: badInfos.map(i => i.page), ocrPageCount: list.length, pages: infos };
   }
-  return { ...base, status: READ_STATUS.TEXT, reason: null };
+  if (wholeGarbled) {
+    return { status: READ_STATUS.NEED_OCR, reason: OCR_REASON.GARBLED, by: "whole", symbolRatio, pageCount: list.length, ocrPages: list.map(p => p.page), ocrPageCount: list.length, pages: infos };
+  }
+  return { status: READ_STATUS.TEXT, reason: null, by: null, symbolRatio, pageCount: list.length, ocrPages: badInfos.map(i => i.page), ocrPageCount: badInfos.length, pages: infos };
 }
 
 /* ---------- 用 pdf.js 抽文字 ---------- */
