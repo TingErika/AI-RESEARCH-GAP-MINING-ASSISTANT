@@ -1,5 +1,5 @@
 /* 本机存储（04 的 6.1、P14、P30）。
-   IndexedDB 存文献文件内容、每页文字、状态和结果（数据 1 至 14）；
+   IndexedDB 存文献文件内容、每页文字、状态和结果（数据 1 至 14；第 3 步起要点卡片、处理状态、用量也在其中，见 cards 子仓和 state 的键）；
    localStorage 存设置、标签笔记和几个标记（数据 15、16）。
    逻辑和存储的具体实现分开：createStore({ idb, ls }) 的两个参数都可以注入，
    网页里传 openIndexedDb() 和真的 localStorage，测试里传假的。
@@ -53,6 +53,7 @@ export const DB_NAME = "fgm.v1";
 export const DB_VERSION = 1;
 export const STORE_DOCS = "docs";     /* 文献：keyPath "id" */
 export const STORE_STATE = "state";   /* 其它状态和结果：keyPath "k" */
+export const CARD_KEY_PREFIX = "card:";   /* state 仓里要点卡片的键前缀（第 3 步加的，不改数据库版本） */
 
 /* 打开数据库，返回和假实现同样接口的对象：
    get(store, key) / getAll(store) / put(store, value) / delete(store, key) / clear(store) / clearAll() / close()
@@ -165,6 +166,23 @@ export function createStore({ idb, ls = globalThis.localStorage, now = Date.now 
         return value;
       },
       remove: key => wrap(() => idb.delete(STORE_STATE, key), "删除状态"),
+    },
+    /* 要点卡片（第 3 步）：一篇一条，存在同一个 state 仓里，键是 "card:" 加文献编号。
+       不升数据库版本、不加仓库：第 1 步存下的文献和状态原样不动，旧数据不需要迁移；关闭后清除时随 state 仓一起清掉（数据 1 至 14）。
+       all() 读整个 state 仓再按前缀挑，60 篇以内够快 */
+    cards: {
+      async save(docId, card) {
+        if (docId == null) throw new TypeError("保存卡片要有文献编号");
+        return store.state.set(CARD_KEY_PREFIX + docId, { ...card, docId, savedAt: now() });
+      },
+      async get(docId) { return store.state.get(CARD_KEY_PREFIX + docId); },
+      async all() {
+        const rows = await wrap(async () => (await idb.getAll(STORE_STATE)) || [], "读取卡片");
+        const out = {};
+        for (const r of rows) if (typeof r?.k === "string" && r.k.startsWith(CARD_KEY_PREFIX)) out[r.k.slice(CARD_KEY_PREFIX.length)] = r.v;
+        return out;
+      },
+      remove: docId => store.state.remove(CARD_KEY_PREFIX + docId),
     },
     /* 数据 16：设置（Key、模型选择），长期保留 */
     settings: {

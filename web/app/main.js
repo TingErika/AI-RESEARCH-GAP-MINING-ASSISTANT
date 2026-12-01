@@ -12,7 +12,11 @@ import { renderPlaceholder } from "./ui/placeholder.js";
 import { createReader } from "./ui/reader.js";
 import { parseMock, testConnection } from "./ui/mock.js";
 
-export const APP_VERSION = "step1-v0.1";
+/* 网页内部的版本号，跟着开发步的版本走（开发计划第 5 节的分步）。规则：写成 "step<开发步号>-v<主>.<次>"，
+   取页面里已经做出来的最高一个开发步和它的版本号；一个开发步升了版本，这里跟着改。只在 ?mock=1 时显示（window.fgm.version），
+   普通模式的使用者看不到。改这个数不算改页面，不用单独留快照，跟着同一个开发步的改动一起记。
+   现在：第 1 步 v0.3、第 3 步 v0.1（第一段：要点卡片的核心逻辑，页面还没有接），所以写 step3-v0.1。 */
+export const APP_VERSION = "step3-v0.1";
 
 async function main() {
   const mock = parseMock(location.search);

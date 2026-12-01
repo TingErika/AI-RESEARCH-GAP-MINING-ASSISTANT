@@ -1,0 +1,217 @@
+/* 要点卡片专用的模拟接口（04 的 TB120、P46；开发计划第 3 节第 7 条）。网址带 ?mock=1 才启用，平时不出现；不接真厂商、不发网络请求。
+   和 model.js 的 createMockModel 同一套调用方式（chat(request) → { ok, content, usage, elapsedMs, model } 或抛 ModelError），
+   不同的是：正常情况下返回的卡片，摘录真的取自这一篇文献在请求里读出的文字（每一页前面的【第 N 页】标记之后），页码也对，这样核实才过得去。
+
+   场景（SCENARIOS）怎么选，按先后：
+   ① 按篇：config.byId[docId] 或 config.byName[文件名或编号]（"N17" 能对上 "N17.pdf"、"N17 - xxx.pdf"，不会对上 "N170.pdf"）；
+   ② 全局：config.scenario，写场景名，或者一个函数 (request) => 场景名；
+   ③ 都没写：正常（ok）。
+   网址上的写法（parseMockScenarios）：?mock=1&mockScenario=rate_limit&mockFile=N17:timeout,W05:refuse&mockDelay=200
+   第二段的测试条按篇设置时，就是把 mockFile 的写法拼出来。
+
+   场景一览：
+     ok                正常：摘录取自请求里的文字
+     timeout           一直不返回（由调度器按 180 秒超时处理）
+     error             接口报错（HTTP 500）
+     network           网络断开（ER11）
+     rate_limit        这一篇的这一个阶段第一次 429，重新请求就正常
+     quota             调用次数超限：每次都 429（ER10）
+     refuse            拒答（P10 算不合格）
+     empty             返回空的内容
+     invalid-format    格式读不出来（不是 JSON）
+     invalid-missing   缺了必填的项（只有 4 项）
+     invalid-page      页码超出这篇文献的页数
+     invalid-language  概括是繁体中文（该用简体中文却不是）
+     invalid-fabricated 摘录是编造的，页码在范围内（P10 查不出，核实时标「未核实」）
+     invalid-ref       引用了本次清单外的文献
+     bad_key           Key 无效（HTTP 401，不重新请求）
+     no_balance        Key 余额不足（HTTP 402，不重新请求）
+     one-verified      只返回 1 条能核实的摘录（另 4 条是编造的），重新请求还是这样（ER48）
+     summary-bad       分段汇总时改写了一条摘录（ER47）；只对汇总请求起作用，其它请求正常 */
+
+import { OUTCOME, ModelError } from "./model.js";
+import { unmarkPages } from "./card-prompt.js";
+import { CARD_ITEMS, NOT_FOUND, INVALID } from "./card-parse.js";
+
+export const SCENARIOS = Object.freeze({
+  OK: "ok", TIMEOUT: "timeout", ERROR: "error", NETWORK: "network", RATE_LIMIT: "rate_limit", QUOTA: "quota",
+  REFUSE: "refuse", EMPTY: "empty", INVALID_FORMAT: "invalid-format", INVALID_MISSING: "invalid-missing", INVALID_PAGE: "invalid-page",
+  INVALID_LANGUAGE: "invalid-language", INVALID_FABRICATED: "invalid-fabricated", INVALID_REF: "invalid-ref",
+  BAD_KEY: "bad_key", NO_BALANCE: "no_balance", ONE_VERIFIED: "one-verified", SUMMARY_BAD: "summary-bad",
+});
+const ALL = new Set(Object.values(SCENARIOS));
+
+/* ---------- 从网址里读场景 ---------- */
+export function parseMockScenarios(search) {
+  const q = new URLSearchParams(String(search || ""));
+  const byName = {}, byId = {};
+  for (const part of (q.get("mockFile") || "").split(",")) {
+    const t = part.trim();
+    if (!t) continue;
+    const i = t.lastIndexOf(":");
+    if (i < 0) continue;
+    const key = t.slice(0, i).trim(), sc = t.slice(i + 1).trim();
+    if (!key || !ALL.has(sc)) continue;
+    if (key.startsWith("id:")) byId[key.slice(3)] = sc; else byName[key] = sc;
+  }
+  const g = q.get("mockScenario") || "";
+  return { global: ALL.has(g) ? g : "", byName, byId, delayMs: Number(q.get("mockDelay")) || 0 };
+}
+
+/* "N17" 对得上 "N17.pdf"、"N17 - xxx.pdf"，对不上 "N170.pdf" */
+export function nameMatches(name, key) {
+  const n = String(name || "").toLowerCase(), k = String(key || "").toLowerCase();
+  if (!k) return false;
+  if (n === k) return true;
+  return n.startsWith(k) && !/[a-z0-9]/.test(n[k.length] || "");
+}
+
+/* ---------- 正常的卡片：摘录真的取自请求里的文字 ---------- */
+
+/* 从一页文字里挑一句：按句号、换行切开，取长度合适的那几旬里第 i 句 */
+function pickSentence(text, i, max = 150) {
+  const parts = String(text || "").split(/(?<=[。！？!?\.])|\n+/).map(s => s.replace(/\s+/g, " ").trim()).filter(s => s.length >= 12);
+  if (!parts.length) return "";
+  const good = parts.filter(s => s.length <= max);
+  const pool = good.length ? good : parts;
+  return pool[i % pool.length].slice(0, max);
+}
+
+/* 文献文字太短（不到 5 句能用的）时，有的项写「文中未找到」 */
+function honestItems(pages) {
+  return CARD_ITEMS.map((name, i) => {
+    if (!pages.length) return { item: name, text: "（模拟）文献里没有可读的文字", quote: NOT_FOUND, page: null };
+    const p = pages[Math.min(pages.length - 1, Math.round(i * (pages.length - 1) / 4))];
+    const quote = pickSentence(p.text, i);
+    if (!quote) return { item: name, text: "（模拟）这一项文献里没有找到", quote: NOT_FOUND, page: null };
+    return { item: name, text: "（模拟概括）" + name + "：" + "这一项是根据第 " + p.page + " 页的一句话概括的。", quote, page: p.page };
+  });
+}
+
+/* 汇总：每一项只能从输入各段已给出的摘录里挑，页码照抄 */
+function summaryItems(inputCards) {
+  return CARD_ITEMS.map((name, i) => {
+    const cands = inputCards.flatMap(c => (c.items || []).filter(it => it.item === name && it.quote !== NOT_FOUND && it.page != null));
+    if (!cands.length) return { item: name, text: "（模拟汇总）各段都写「文中未找到」", quote: NOT_FOUND, page: null };
+    const it = cands[i % cands.length];
+    return { item: name, text: "（模拟汇总概括）" + name + "：从各段的摘录里挑了第 " + it.page + " 页的一条。", quote: it.quote, page: it.page };
+  });
+}
+
+const TRAD_TEXT = ["（模擬）本文探討人工智慧對就業之影響", "（模擬）資料來自勞動力調查", "（模擬）採用追蹤資料迴歸分析", "（模擬）結果顯示暴露度較高的職業就業減少", "（模擬）作者提到資料期間較短，未來需要長期追蹤"];
+
+const SUMMARY_MARK = "（JSON）：";
+function parseSummaryInput(userContent) {
+  const s = String(userContent || "");
+  const i = s.indexOf(SUMMARY_MARK);
+  if (i < 0) return [];
+  try { const v = JSON.parse(s.slice(i + SUMMARY_MARK.length)); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+/* 按场景生成这一次的内容或错误。返回 { content, outcome } 或抛 ModelError */
+function applyScenario(scenario, request, phase, state) {
+  const key = request.meta?.docId + ":" + phase;
+  const pages = phase === "card" ? unmarkPages(request.messages?.[1]?.content) : [];
+  const pageCount = request.meta?.pageCount ?? null;
+  const honest = JSON.stringify({ items: honestItems(pages) });
+  const fail = (kind, info) => { throw new ModelError(kind, info); };
+  switch (scenario) {
+    case SCENARIOS.TIMEOUT: return new Promise(() => {});
+    case SCENARIOS.ERROR: fail(OUTCOME.ERROR, { status: 500, message: "模拟接口报错（HTTP 500）" });
+    case SCENARIOS.NETWORK: fail(OUTCOME.ERROR, { network: true, message: "网络断开（模拟）" });
+    case SCENARIOS.RATE_LIMIT:
+      if (!state.rateLimited.has(key)) { state.rateLimited.add(key); fail(OUTCOME.RATE_LIMIT, { status: 429, message: "厂商限制了调用次数（HTTP 429，模拟）" }); }
+      return { content: honest, outcome: OUTCOME.OK };
+    case SCENARIOS.QUOTA: fail(OUTCOME.RATE_LIMIT, { status: 429, message: "调用次数超限（HTTP 429，模拟）" });
+    case SCENARIOS.BAD_KEY: fail(OUTCOME.BAD_KEY, { status: 401, retryable: false, message: "Key 无效（模拟，HTTP 401）" });
+    case SCENARIOS.NO_BALANCE: fail(OUTCOME.NO_BALANCE, { status: 402, retryable: false, message: "Key 余额不足（模拟，HTTP 402）" });
+    case SCENARIOS.REFUSE: return { content: "抱歉，我不能帮助你整理这篇文献。", outcome: OUTCOME.REFUSE };
+    case SCENARIOS.EMPTY: return { content: "", outcome: OUTCOME.EMPTY };
+    default: break;
+  }
+  if (scenario === SCENARIOS.INVALID_FORMAT) return { content: "以下是这篇文献的要点卡片：\n1. 研究问题：人工智能对就业的影响。\n2. 数据：……（不是 JSON）", outcome: OUTCOME.INVALID };
+  if (scenario === SCENARIOS.INVALID_REF) {
+    const items = honestItems(pages).map((it, i) => ({ ...it, ref: i === 0 ? "W99 清单外的文献.pdf" : request.meta?.name }));
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
+  }
+  if (scenario === SCENARIOS.INVALID_MISSING) return { content: JSON.stringify({ items: honestItems(pages).slice(0, 4) }), outcome: OUTCOME.INVALID };
+  if (scenario === SCENARIOS.INVALID_PAGE) {
+    const items = honestItems(pages).map(it => (it.page == null ? it : { ...it, page: (pageCount || 10) + 100 }));
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
+  }
+  if (scenario === SCENARIOS.INVALID_LANGUAGE) {
+    const items = honestItems(pages).map((it, i) => ({ ...it, text: TRAD_TEXT[i] }));
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
+  }
+  if (scenario === SCENARIOS.INVALID_FABRICATED || scenario === SCENARIOS.ONE_VERIFIED) {
+    const items = honestItems(pages).map((it, i) => {
+      if (it.page == null || (scenario === SCENARIOS.ONE_VERIFIED && i === 0)) return it;
+      return { ...it, quote: "这句话在原文里并不存在（模拟编造的摘录 " + (i + 1) + "）。" };
+    });
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
+  }
+  if (phase === "summary") {
+    let items = summaryItems(parseSummaryInput(request.messages?.[1]?.content));
+    if (scenario === SCENARIOS.SUMMARY_BAD && items.some(it => it.page != null)) {
+      items = items.map((it, i) => (i === 0 && it.page != null ? { ...it, quote: it.quote + "（汇总时被改写了）" } : it));
+    }
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.OK };
+  }
+  if (phase === "translate") {
+    let n = 0;
+    try { n = JSON.parse(request.messages?.[1]?.content).length; } catch { n = 0; }
+    return { content: JSON.stringify({ translations: Array.from({ length: n }, (_, i) => "（模拟翻译）这是第 " + (i + 1) + " 句英文摘录的中文翻译。") }), outcome: OUTCOME.OK };
+  }
+  return { content: honest, outcome: OUTCOME.OK };
+}
+
+function resolveScenario(config, request) {
+  const meta = request.meta || {};
+  const name = meta.name || "";
+  const byName = config.byName || {};
+  const hit = Object.keys(byName).find(k => nameMatches(name, k));
+  if (hit) return byName[hit];
+  if (meta.docId && config.byId && config.byId[meta.docId]) return config.byId[meta.docId];
+  const g = config.scenario;
+  if (typeof g === "function") { const r = g(request); if (ALL.has(r)) return r; }
+  else if (ALL.has(g)) return g;
+  return SCENARIOS.OK;
+}
+
+const contentToText = c => (typeof c === "string" ? c : Array.isArray(c) ? c.map(p => (typeof p === "string" ? p : p?.text || "")).join("") : String(c ?? ""));
+
+/* createMockCardModel(config)：
+   scenario / byName / byId   场景（见上）
+   delayMs、sleep、now、estimateTokens、model   同 createMockModel
+   返回 { provider: "mock", model, chat, vision, calls }；calls 每次调用记一笔 { n, phase, docId, name, scenario, outcome, request, at } */
+export function createMockCardModel(config = {}) {
+  const sleep = config.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const now = config.now || (() => performance.now());
+  const estimate = config.estimateTokens || (text => text.length);
+  const calls = [];
+  const state = { rateLimited: new Set() };
+
+  async function call(kind, request) {
+    const n = calls.length + 1;
+    const phase = kind === "vision" ? "vision" : (request?.meta?.phase || "card");
+    const scenario = resolveScenario(config, request);
+    let inputTokens = 0;
+    for (const m of request?.messages || []) inputTokens += estimate(contentToText(m?.content));
+    if (Array.isArray(request?.images)) inputTokens += estimate(request.images.map(x => (typeof x === "string" ? x : JSON.stringify(x))).join(""));
+    const rec = { n, kind, phase, docId: request?.meta?.docId ?? null, name: request?.meta?.name ?? "", scenario, outcome: null, request, at: now() };
+    calls.push(rec);
+    const t0 = now();
+    if (config.delayMs) await sleep(config.delayMs);
+    const elapsedMs = Math.max(0, now() - t0);
+    let r;
+    try { r = await applyScenario(scenario, request || {}, phase, state); }
+    catch (e) { rec.outcome = e?.kind || "error"; rec.error = e; throw e; }
+    rec.outcome = r.outcome;
+    return { ok: true, content: r.content, outcome: r.outcome, scenario, usage: { inputTokens, outputTokens: estimate(r.content) }, elapsedMs, model: config.model || "mock-cards" };
+  }
+
+  return { provider: "mock", model: config.model || "mock-cards", chat: request => call("chat", request), vision: request => call("vision", request), calls };
+}
+
+/* 不合格原因的中文（和 card-parse.js 的 INVALID 一致，方便测试对照） */
+export { INVALID, NOT_FOUND, CARD_ITEMS };

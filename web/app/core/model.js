@@ -2,22 +2,30 @@
    这一段只做接口和模拟实现，不接任何真实厂商（首版接哪家见 04 的 P1，第 2 步再定）。
 
    createModel(config) 返回 { chat(request), vision(request), provider, ... }
-     chat(request)   文字模型；request = { messages: [{ role, content }], ... }
+     chat(request)   文字模型；request = { messages: [{ role, content }], meta? }
      vision(request) 看图模型；request = { messages, images: [...], ... }
    成功时返回 { ok: true, content, usage: { inputTokens, outputTokens }, elapsedMs, model }
    失败时抛 ModelError，kind 是下面之一：
      timeout     超时（请求发出后一直没有返回）
-     error       接口报错或网络断开
-     rate_limit  厂商限流（HTTP 429）
-   「不合格的内容」「空结果」不算接口错误：模拟接口照常返回内容，由调用方的 validate 判定（04 的 P10），
-   模拟返回里带 outcome 字段，写明这一次按剧本给的是哪一种，方便测试核对。 */
+     error       接口报错；网络断开也是 error，另带 network: true（04 的 ER11）
+     rate_limit  厂商限流、调用次数超限（HTTP 429，04 的 ER10）
+     bad_key     Key 无效（HTTP 401、403，04 的 ER08）；retryable 为 false，不重新请求
+     no_balance  Key 余额不足（HTTP 402，04 的 ER09）；retryable 为 false
+   「不合格的内容」「空结果」「拒答」不算接口错误：模拟接口照常返回内容，由调用方的 validate 判定（04 的 P10），
+   模拟返回里带 outcome 字段，写明这一次按剧本给的是哪一种，方便测试核对。
+   request.meta（docId、name、phase 等）是给模拟接口按篇选剧本用的，真实厂商的适配器不读它。
+   要点卡片专用的模拟接口（能从请求里的文献文字真的摘录）在 mock-cards.js。 */
 
 export const OUTCOME = Object.freeze({
   OK: "ok",
   TIMEOUT: "timeout",
   ERROR: "error",
+  NETWORK: "network",
   RATE_LIMIT: "rate_limit",
+  BAD_KEY: "bad_key",
+  NO_BALANCE: "no_balance",
   INVALID: "invalid",
+  REFUSE: "refuse",
   EMPTY: "empty",
 });
 
@@ -28,6 +36,8 @@ export class ModelError extends Error {
     this.kind = kind;
     this.status = info.status ?? null;
     this.retryable = info.retryable !== false;
+    this.network = !!info.network;         /* 网络断开（没发出请求或没收到回应） */
+    this.reason = info.reason || null;     /* 不合格的具体原因 */
   }
 }
 export function isModelError(e) {
@@ -64,6 +74,7 @@ function contentToText(content) {
    script          剧本（见上）
    content         正常时返回的内容（默认 "模拟结果"）
    invalidContent  不合格时返回的内容（默认 "{}"，像缺了必填项）
+   refuseContent   拒答时返回的内容（默认一句「抱歉，我不能帮助你整理这篇文献。」）
    errorStatus     报错时的状态码（默认 500）
    delayMs         每次调用等多少毫秒再返回（默认 0）
    sleep           等待的函数，可注入（默认 setTimeout）
@@ -96,12 +107,22 @@ export function createMockModel(config = {}) {
     if (outcome === OUTCOME.ERROR) {
       throw new ModelError(OUTCOME.ERROR, { status: config.errorStatus ?? 500, message: "模拟接口报错（HTTP " + (config.errorStatus ?? 500) + "）" });
     }
+    if (outcome === OUTCOME.NETWORK) {
+      throw new ModelError(OUTCOME.ERROR, { network: true, message: "网络断开（模拟）" });
+    }
     if (outcome === OUTCOME.RATE_LIMIT) {
       throw new ModelError(OUTCOME.RATE_LIMIT, { status: 429, message: "厂商限制了调用次数（HTTP 429）" });
+    }
+    if (outcome === OUTCOME.BAD_KEY) {
+      throw new ModelError(OUTCOME.BAD_KEY, { status: 401, retryable: false, message: "Key 无效（模拟，HTTP 401）" });
+    }
+    if (outcome === OUTCOME.NO_BALANCE) {
+      throw new ModelError(OUTCOME.NO_BALANCE, { status: 402, retryable: false, message: "Key 余额不足（模拟，HTTP 402）" });
     }
     const content =
       outcome === OUTCOME.INVALID ? (config.invalidContent ?? "{}") :
       outcome === OUTCOME.EMPTY ? "" :
+      outcome === OUTCOME.REFUSE ? (config.refuseContent ?? "抱歉，我不能帮助你整理这篇文献。") :
       (config.content ?? "模拟结果");
     return {
       ok: true,
