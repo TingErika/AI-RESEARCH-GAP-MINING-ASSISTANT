@@ -70,24 +70,54 @@ function popplerPage(file, n) {
   return (r.stdout || "").replace(/\f/g, "");
 }
 const norm = s => String(s || "").replace(/\s+/g, "").toLowerCase();
-function pageMatches(browserText, popplerText) {
-  /* 把 pdftotext 的这一页按每 10 个字符取一段 20 字，看有多少段能在网页这一页的文字里原样找到。
-     公式、表格里的符号两个程序排的顺序可能不同，所以只要求「大部分段落找得到」，不要求全部 */
+/* v0.3 的比对方法（主会话 2026-12-01 10:15 定：改方法、门槛 30% 不动、抽页式子不变换页）。
+   把 pdftotext 的这一页按每 10 个字符取一段 20 字（不变）。每段分两类：
+   正文段——不含数字和数学符号：要在网页这一页的文字里原样找得到（和以前一样）；
+   公式段——含数字或数学符号：不要求先后一样，只要网页文字里有连续 20 个字符包含了这一段的 20 个字符中的至少 16 个（按字符和个数算），就算找得到。
+   这一页算对得上：① 两类合在一起找得到的比例 ≥ 50%，或 ≥ 3 段且 ≥ 30%（门槛不变）；
+                     ② 正文段有 3 段以上的，正文段找得到的比例也要 ≥ 50%（专门用来分辨页码错：换一页，句子就不同了）。
+   另有反向对照（block58）：拿网页第 N 页的文字去比相邻页、比别的篇的页，这个方法必须判不过。
+   公式段的判定：段里出现数字、运算符、上标、希腊字母、箭头、∑∏∈ 这类数学符号就算。连字符和圆括号不算（英文正文里也有） */
+const FORMULA_CHAR = /[0-9\u00b0\u00b2\u00b3\u00b9+=*/^_<>|~$%&@\x5b\x5d{}\u0370-\u03ff\u2032-\u2034\u20d0-\u20ff\u2100-\u214f\u2190-\u2bff\u2300-\u23ff\u25a0-\u25ff]/u;
+const BAG_NEED = 16; /* 公式段：网页文字里有一段 20 字包含了这一段 20 个字符中的至少 16 个 */
+/* 在 text 里找一个和 chunk 等长的窗口，使它的字符多重集包含 chunk 的字符尽可能多；返回最多包含几个 */
+export function bagContainMax(chunk, text) {
+  const L = chunk.length; if (!L || text.length < L) return 0;
+  const need = new Map(); for (const c of chunk) need.set(c, (need.get(c) || 0) + 1);
+  const have = new Map(); let best = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]; have.set(c, (have.get(c) || 0) + 1);
+    if (i >= L) { const o = text[i - L]; have.set(o, have.get(o) - 1); }
+    if (i >= L - 1) {
+      let s = 0; for (const [ch, n] of need) { const h = have.get(ch) || 0; s += h < n ? h : n; }
+      if (s > best) { best = s; if (best >= L) break; }
+    }
+  }
+  return best;
+}
+export function pageMatches(browserText, popplerText) {
   const a = norm(browserText), b = norm(popplerText);
-  if (a.length < 20 && b.length < 20) return { ok: true, how: "两边都没有文字（" + a.length + "/" + b.length + "）" };
-  if (a.length < 20 || b.length < 20) return { ok: false, how: "一边几乎没有文字（网页 " + a.length + "，pdftotext " + b.length + "）" };
+  if (a.length < 20 && b.length < 20) return { ok: true, how: "两边都没有文字（" + a.length + "/" + b.length + "）", detail: null };
+  if (a.length < 20 || b.length < 20) return { ok: false, how: "一边几乎没有文字（网页 " + a.length + "，pdftotext " + b.length + "）", detail: null };
   const L = 20;
-  let total = 0, hit = 0, firstHitAt = -1;
+  let pt = 0, ph = 0, ft = 0, fh = 0, fExact = 0, fBag = 0;
   for (let i = 0; i + L <= b.length; i += 10) {
     const chunk = b.slice(i, i + L);
     if (!/[\p{L}\p{N}]/u.test(chunk)) continue;
-    total++;
-    if (a.includes(chunk)) { hit++; if (firstHitAt < 0) firstHitAt = i; }
+    const exact = a.includes(chunk);
+    if (FORMULA_CHAR.test(chunk)) {
+      ft++;
+      if (exact) { fh++; fExact++; } else if (bagContainMax(chunk, a) >= BAG_NEED) { fh++; fBag++; }
+    } else { pt++; if (exact) ph++; }
   }
-  const ratio = total ? hit / total : 0;
-  if (total === 0) return { ok: false, how: "pdftotext 这一页没有可比较的文字" };
-  if (ratio >= 0.5 || (hit >= 3 && ratio >= 0.3)) return { ok: true, how: "pdftotext 这一页的 " + total + " 段 20 字里有 " + hit + " 段在网页第 N 页文字里找到（" + Math.round(ratio * 100) + "%）" };
-  return { ok: false, how: "pdftotext 这一页的 " + total + " 段 20 字里只有 " + hit + " 段在网页第 N 页里找到（" + Math.round(ratio * 100) + "%）；pdftotext 开头 " + JSON.stringify(b.slice(0, 50)) + "，网页开头 " + JSON.stringify(a.slice(0, 50)) };
+  const total = pt + ft, hit = ph + fh;
+  const pct = (x, y) => y ? Math.round(x / y * 100) : 0;
+  const detail = { prose: { total: pt, hit: ph }, formula: { total: ft, hit: fh, exact: fExact, bag: fBag }, total, hit, ratio: pct(hit, total), proseRatio: pct(ph, pt) };
+  if (total === 0) return { ok: false, how: "pdftotext 这一页没有可比较的文字", detail };
+  const proseOk = pt < 3 || ph / pt >= 0.5;
+  const ok = (hit / total >= 0.5 || (hit >= 3 && hit / total >= 0.3)) && proseOk;
+  const how = "pdftotext 这一页 " + total + " 段 20 字里找到 " + hit + " 段（" + detail.ratio + "%）：正文段 " + ph + "/" + pt + "（" + detail.proseRatio + "%），公式段 " + fh + "/" + ft + "（原样 " + fExact + "、按字符集合 " + fBag + "）" + (proseOk ? "" : "；正文段找到的不到一半，判页码不对");
+  return { ok, how, detail };
 }
 /* 从一页的文字里挑一句（第 1/3 处往后的连续文字）；spanNewline 时挑跨行的一句 */
 function pickQuote(text, len, { spanNewline = false } = {}) {
@@ -360,24 +390,44 @@ async function block58(ctx) {
   ctx.check("AC02", "页数合计 1947，N18 是 24 页（用户 08:52 裁定以 pdf.js 为准；pdftotext 数的是 26 页）；和 pdftotext 不同的只有 N18", pagesSum === 1947 && byPre.N18.pageCount === 24 && sameAsPoppler === 57 && pageMis.length === 1 && /^N18：/.test(pageMis[0]), "pagesSum=" + pagesSum + " N18=" + byPre.N18.pageCount + " 和 pdftotext 一致 " + sameAsPoppler + "/58" + (pageMis.length ? "；" + pageMis.join("; ") : ""));
   const longest = [...st.files].sort((a, b) => b.pageCount - a.pageCount).slice(0, 3).map(f => pre(f) + "=" + f.pageCount);
   ctx.check("AC02", "最长的三篇是 W05、W01、W03，页数 157、140、131（01 的 9.1）", longest.join(",") === "W05=157,W01=140,W03=131", longest.join(","));
-  /* AC02：对能读出文字的每篇各抽 1 页核对页码（网页第 N 页的文字 对 pdftotext 第 N 页） */
+  /* AC02：对能读出文字的每篇各抽 1 页核对页码（网页第 N 页的文字 对 pdftotext 第 N 页）。v0.3：比对方法见 pageMatches。
+     加反向对照：同一段网页文字去比 pdftotext 的相邻页（最后一页比前一页）和另一篇抽的那一页，新方法必须都判不过 */
   const readable = st.files.filter(f => f.status === "能读出文字");
-  const bad = []; let checked = 0; const detail = [];
+  const samplePage = (f, i) => { const n = f.pageCount; return pre(f) === "W05" ? n : 1 + ((i * 37 + 11) % n); };
+  const bad = []; let checked = 0; const detail = []; const reverse = []; const reverseBad = []; const reverseSame = [];
   for (let i = 0; i < readable.length; i++) {
     const f = readable[i];
     const file = ctx.samples.find(x => base(x) === base(f.name));
-    const n = f.pageCount;
-    const pg = pre(f) === "W05" ? n : 1 + ((i * 37 + 11) % n);
+    const pg = samplePage(f, i);
     const mine = popplerPage(file, pg);
     const web = await pageText(ctx, f.id, pg);
     const m = pageMatches(web, mine);
     checked++;
-    detail.push({ file: base(f.name), page: pg, ok: m.ok, how: m.how, webChars: (web || "").length, pdftotextChars: mine.replace(/\s/g, "").length });
+    detail.push({ file: base(f.name), page: pg, ok: m.ok, how: m.how, detail: m.detail, webChars: (web || "").length, pdftotextChars: mine.replace(/\s/g, "").length });
     if (!m.ok) bad.push(pre(f) + " 第 " + pg + " 页：" + m.how);
+    /* 反向对照 */
+    const adjPg = pg < f.pageCount ? pg + 1 : pg - 1;
+    const rAdj = pageMatches(web, popplerPage(file, adjPg));
+    const j = (i + 1) % readable.length; const g = readable[j]; const gFile = ctx.samples.find(x => base(x) === base(g.name)); const gPg = samplePage(g, j);
+    const rOther = pageMatches(web, popplerPage(gFile, gPg));
+    /* 反向对照里判成了「对得上」的，再用同一方法比 pdftotext 自己的这两页：pdftotext 两页互比也对得上的，说明这两页文字本来就大致相同
+       （例如连续两张只差几个数的回归表），这一对对照是退化的，单独记下，不算方法分辨不出页码错；互比判不过的才算方法失败 */
+    const degenerate = rAdj.ok && pageMatches(mine, popplerPage(file, adjPg)).ok;
+    const degenerateOther = rOther.ok && pageMatches(mine, popplerPage(gFile, gPg)).ok;
+    reverse.push({ file: base(f.name), webPage: pg, adjacentPage: adjPg, adjacentOk: rAdj.ok, adjacentHow: rAdj.how, adjacentDegenerate: degenerate, otherFile: base(g.name), otherPage: gPg, otherOk: rOther.ok, otherHow: rOther.how, otherDegenerate: degenerateOther });
+    if (rAdj.ok && !degenerate) reverseBad.push(pre(f) + " 网页第 " + pg + " 页 对 pdftotext 第 " + adjPg + " 页：判成了对得上，而 pdftotext 这两页互比是分得开的（" + rAdj.how + "）");
+    if (rAdj.ok && degenerate) reverseSame.push(pre(f) + " 第 " + pg + " 页和第 " + adjPg + " 页：" + rAdj.how);
+    if (rOther.ok && !degenerateOther) reverseBad.push(pre(f) + " 网页第 " + pg + " 页 对 " + pre(g) + " 第 " + gPg + " 页：判成了对得上（" + rOther.how + "）");
+    if (rOther.ok && degenerateOther) reverseSame.push(pre(f) + " 第 " + pg + " 页和 " + pre(g) + " 第 " + gPg + " 页本来就大致相同：" + rOther.how);
   }
   fs.writeFileSync(path.join(ctx.evidence, "AC02-" + ctx.name + "-page-spot-check.json"), JSON.stringify(detail, null, 1), "utf8");
-  const ratios = detail.map(d => (d.how.match(/（(\d+)%）/) || [])[1]).filter(x => x !== undefined).map(Number);
-  ctx.check("AC02", "对能读出文字的 " + readable.length + " 篇各抽 1 页核对页码：网页第 N 页的文字和 pdftotext 第 N 页对得上（每页 " + Math.min(...ratios) + "% 至 " + Math.max(...ratios) + "% 的 20 字段落找得到，中位 " + ratios.sort((x, y) => x - y)[Math.floor(ratios.length / 2)] + "%）", bad.length === 0, checked + " 篇核对，" + (bad.length ? bad.length + " 篇对不上：" + bad.join("; ") : "全部对得上") + "；明细 AC02-" + ctx.name + "-page-spot-check.json");
+  fs.writeFileSync(path.join(ctx.evidence, "AC02-" + ctx.name + "-page-spot-check-reverse.json"), JSON.stringify(reverse, null, 1), "utf8");
+  const ratios = detail.map(d => d.detail ? d.detail.ratio : null).filter(x => x !== null);
+  const proseRatios = detail.map(d => d.detail ? d.detail.proseRatio : null).filter(x => x !== null);
+  const lowest = [...detail].filter(d => d.detail).sort((x, y) => x.detail.ratio - y.detail.ratio).slice(0, 3).map(d => d.file.slice(0, 3) + " 第 " + d.page + " 页 " + d.detail.ratio + "%（正文段 " + d.detail.proseRatio + "%）");
+  ctx.check("AC02", "对能读出文字的 " + readable.length + " 篇各抽 1 页核对页码（v0.3 的比对方法：正文段原样找、公式段按字符集合找，门槛不变）：网页第 N 页和 pdftotext 第 N 页对得上（每页 " + Math.min(...ratios) + "% 至 " + Math.max(...ratios) + "%，中位 " + ratios.sort((x, y) => x - y)[Math.floor(ratios.length / 2)] + "%；正文段最低 " + Math.min(...proseRatios) + "%）", bad.length === 0, checked + " 篇核对，" + (bad.length ? bad.length + " 篇对不上：" + bad.join("; ") : "全部对得上") + "；比例最低的三篇：" + lowest.join("、") + "；明细 AC02-" + ctx.name + "-page-spot-check.json");
+  const nAdjOk = reverse.filter(r => r.adjacentOk).length, nOtherOk = reverse.filter(r => r.otherOk).length;
+  ctx.check("AC02", "反向对照：拿网页第 N 页的文字去比 pdftotext 的相邻页（" + readable.length + " 次）和另一篇抽的那一页（" + readable.length + " 次），新方法必须都判不过（分辨得出页码错）；判成对得上、但 pdftotext 这两页互比也对得上的（两页本来就大致相同）单独记，不算", reverseBad.length === 0 && reverse.length === readable.length, reverse.length * 2 + " 次对照：相邻页判成对得上 " + nAdjOk + " 次、别的篇 " + nOtherOk + " 次；其中两页本来就近乎相同的 " + (nAdjOk + nOtherOk - reverseBad.length) + " 次，方法分辨不出的 " + reverseBad.length + " 次" + (reverseBad.length ? "：" + reverseBad.join("; ") : "") + (reverseSame.length ? "；本来就大致相同的：" + reverseSame.join("; ") : "") + "；明细 AC02-" + ctx.name + "-page-spot-check-reverse.json");
   /* AC02：N01 按 P5（04 v0.5）的判定规则核对一次（用网页读出来的逐页文字，规则用测试自己写的 p5.js）
      按页看 N01 没有一页乱码（坏字符占非空白不到一半）、汉字 0；按整篇合计，字母数字汉字以外的字符占非空白三成以上 → 整篇乱码 */
   const n01 = byPre.N01;
