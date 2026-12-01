@@ -9,6 +9,12 @@
 - 已做：设置屏；上传屏（一次最多 60 篇，算指纹去重，逐篇读出 PDF 的文字并判定读取状态）；原文栏（画页面、标亮摘录）；刷新、关闭、两个窗口和存储不够的处理；模拟接口的「测试连接」。
 - 没做：要点卡片、缺口、选题、初稿、导出、联网检索，接真实的模型厂商。第 3 至 7 步现在是占位屏，不会花任何钱。
 
+## 直接打开网页
+
+已经发布在 GitHub Pages：<https://TingErika.github.io/AI-RESEARCH-GAP-MINING-ASSISTANT/>。在网址后面加 `?mock=1` 是测试模式，不用 Key 也能走通设置和上传。
+
+往 main 分支推送以后会自动重新发布，流程在 `.github/workflows/pages.yml`，每次运行的结果在仓库的 Actions 页面。偶尔会有一次运行在「发布」这一步失败（找不到刚上传的包），再触发一次就好；2026 年 12 月 1 日第一次发布就是这样，再推送一次以后成功。
+
 ## 在本地打开
 
 需要 Node 24 或更新（不用 `npm install`，没有第三方依赖），浏览器用最新版的 Chrome 或 Edge（140 以上）。
@@ -33,4 +39,5 @@ node tools/selfcheck/browser/run.js   # 浏览器自测（自己启动服务器�
 - `web/`：网页本身（`index.html`、`app/` 下的模块、`vendor/pdfjs/` 里是 pdf.js 6.5.438）
 - `tools/`：本地静态服务器、开发自测脚本、造测试小文件的脚本
 - `tests/`：测试角色的脚本，独立于开发自测
+- `.github/workflows/pages.yml`：把 `web/` 发布成网页的流程
 - `开发计划.md`：开发分几步、每步做什么
