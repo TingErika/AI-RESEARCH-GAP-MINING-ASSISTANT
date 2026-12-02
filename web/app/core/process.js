@@ -2,6 +2,7 @@
    这一段只有核心逻辑，没有界面：页面第二段按这里的接口画第 3 屏。
 
    createPipeline({ model, getDoc, clock?, concurrency?, prices?, store?, ocr? }) 返回 p：
+     prices 可以是单价表，也可以是每次调用再取单价表的函数（v0.4，第 2 步）
      p.enqueue(list)                 加进要处理的清单（{ id, name, pageCount, status, ocrPages }）。处理中追加的自动接着处理；
                                       处理已结束的记成「新增」，点了 p.processNew() 才处理（P32）
      p.start(settings)               开始（从等待中的篇开始，页数少的先，超过 50 页的排最后，P37）；settings 用来记指纹
@@ -65,8 +66,11 @@ export function createPipeline(options = {}) {
   const getDoc = options.getDoc;
   const ocr = options.ocr && typeof options.ocr.recognize === "function" ? options.ocr : null;
   const limits = { ...CARD_LIMITS, ...(options.limits || {}) };
-  /* 单价表：传了就用传的；没传时模拟接口用测试用假单价，真实模式没有厂商就是 null（不显示编造的价格） */
+  /* 单价表：传了就用传的；没传时模拟接口用测试用假单价，真实模式没有厂商就是 null（不显示编造的价格）。
+     v0.4（第 2 步）：prices 也可以是一个函数（每次算费用时再调用，返回单价表或 null），真实模式下厂商和模型停止后可以改，高峰、空闲时段也会变 */
+  const priceNow = () => (typeof options.prices === "function" ? options.prices() : options.prices);
   const prices = isPriceTable(options.prices) ? options.prices : (options.model.provider === "mock" ? MOCK_PRICES : null);
+  const priceTable = () => { const p = priceNow(); return isPriceTable(p) ? p : prices; };
   const store = options.store || null;
 
   const runner = createRunner({
@@ -116,6 +120,7 @@ export function createPipeline(options = {}) {
       const id = request?.meta?.docId;
       if (id != null && res?.usage) {
         const add = { inputTokens: res.usage.inputTokens || 0, outputTokens: res.usage.outputTokens || 0, requests: 1, elapsedMs: res.elapsedMs || 0, retries: 0 };
+        if (res.usage.cacheHitTokens) add.cacheHitTokens = res.usage.cacheHitTokens;   /* 输入里缓存命中的 token（真实厂商才有），单价不同 */
         usage.perDoc[id] = addUsage(usage.perDoc[id] || emptyUsage(), add);
         usage.total = addUsage(usage.total, add);
         emit("usage", { docId: id, phase: request.meta.phase, add });
@@ -561,8 +566,10 @@ export function createPipeline(options = {}) {
     },
     usageReport() {
       const perDoc = {};
-      for (const it of items()) perDoc[it.id] = { name: it.name, ...usageWithCost(usage.perDoc[it.id] || emptyUsage(), prices) };
-      return { perDoc, total: usageWithCost(usage.total, prices), prices: prices ? { label: prices.label } : null, priceText: prices ? prices.label : "还没有算" };
+      const pt0 = priceTable();
+      for (const it of items()) perDoc[it.id] = { name: it.name, ...usageWithCost(usage.perDoc[it.id] || emptyUsage(), pt0) };
+      const pt = priceTable();
+      return { perDoc, total: usageWithCost(usage.total, pt), prices: pt ? { label: pt.label } : null, priceText: pt ? pt.label : "还没有算" };
     },
     card(id) { return cards[id] || null; },
     cards() { return { ...cards }; },

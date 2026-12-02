@@ -3,6 +3,8 @@
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
    限流和网络断开时顶部的说明、自动降并发，每种模拟场景至少触发一次。
+   K 段（v0.5，第 2 步「接真厂商」，2026-12-02）普通模式：DeepSeek 可选并默认选中、文字模型可以选、单价表和时段表、「还没有 Key？」的
+   DeepSeek 链接和预计花费、没有 Key 时「测试连接」不可点；这一段把页面的 fetch 换成假函数，不发真实网络请求。A 段的说明文字跟着改了。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
@@ -120,7 +122,7 @@ export async function run(page, env) {
   check("测试条只在 ?mock=1 下出现", await page.eval("!document.getElementById('mockBar').classList.contains('hidden')"));
   const vendor = await page.eval("(function(){ var o = Array.from(document.querySelector('select[data-bind=\"vendor\"]').options); return o.map(function(x){ return x.textContent + (x.disabled ? '[不可选]' : '[可选]') + (x.value ? '=' + x.value : ''); }); })()");
   check("厂商下拉：DeepSeek、火山方舟、阿里百炼都列出来但不可选；模拟接口可选", vendor.some(x => x.startsWith("DeepSeek[不可选]")) && vendor.some(x => x.startsWith("火山方舟[不可选]")) && vendor.some(x => x.startsWith("阿里百炼[不可选]")) && vendor.some(x => x === "模拟接口（测试用）[可选]=mock"), vendor.join(" | "));
-  check("旁边写明首版接哪一家还没有定", has(await text(page, "#step1"), "首版接哪一家厂商还没有定"));
+  check("旁边写明首版厂商用 DeepSeek 官方、另外两家还没有验证（测试模式只能选模拟接口）", (t => has(t, "首版厂商用 DeepSeek 官方") && has(t, "测试模式只能选模拟接口") && has(t, "火山方舟、阿里百炼还没有验证，暂不可选"))(await text(page, "#step1")));
   check("模型框空着、不可选", await page.eval("(function(){ var s = document.querySelectorAll('#step1 select')[1]; return s.disabled && /^—/.test(s.options[0].textContent); })()"));
   check("没选厂商、没填 Key 时「测试连接」不可点", await page.eval("document.querySelector('[data-act=\"test\"]').disabled"));
   check("Key 默认用圆点掩住，旁边有「显示」「清除 Key」", (await page.eval("document.getElementById('keyIn').type")) === "password" && has(await text(page, "#step1"), "显示") && has(await text(page, "#step1"), "清除 Key"));
@@ -718,19 +720,40 @@ export async function run(page, env) {
   check("每一屏的按钮、输入框都真实点过一遍，没反应的有 " + sweep.dead.length + " 个", sweep.dead.length === 0, sweep.dead.join("；") || ("共点了 " + sweep.n + " 个"));
 
   /* ================= K. 普通模式（不带 ?mock=1） ================= */
+  /* v0.5（第 2 步）：普通模式下 DeepSeek 可以选、模型框可以选、单价表和「还没有 Key？」能看到。
+     这一段绝对不能发真实网络请求：页面起来以后把 window.fetch 换成只会记下来的假函数，不点「测试连接」，结束前核对 fetch 的调用次数是 0 */
   /* 先关掉测试模式的页面：它关掉时记「已关闭」，普通模式的页面打开时就是空清单、第 1 步，不会接着上一次的清单走 */
   await waitSaved(page);
   await browser.closePage(page);
   await new Promise(r => setTimeout(r, 400));
   const pageN = await browser.newPage(url);
   await pageN.waitFor(READY, 20000);
+  /* 普通模式和测试模式是同一个来源，本机设置是共用的：先清掉前面测试模式留下的设置（Key、厂商），重新打开，从「第一次打开」的状态开始查 */
+  await pageN.eval("localStorage.removeItem('fgm.settings.v1'); 1");
+  await pageN.reload(800);
+  await pageN.waitFor(READY, 20000);
+  await pageN.eval("window.__realFetch = []; window.fetch = function(u){ window.__realFetch.push(String(u)); return Promise.reject(new Error('自测：普通模式不联网')); }; 1");
   await pageN.wait(500);
-  const sn = await pageN.eval("(function(){ var o = Array.from(document.querySelector('select[data-bind=\"vendor\"]').options); return o.map(function(x){ return x.textContent + (x.disabled ? '[不可选]' : '[可选]'); }); })()");
-  check("普通模式：没有测试条；厂商下拉里没有「模拟接口」；三家候选不可选", (await pageN.eval("document.getElementById('mockBar').classList.contains('hidden')")) && !sn.some(x => has(x, "模拟接口")) && sn.filter(x => has(x, "不可选")).length === 3, sn.join(" | "));
+  const sn = await pageN.eval("(function(){ var o = Array.from(document.querySelector('select[data-bind=\"vendor\"]').options); return o.map(function(x){ return x.textContent + (x.disabled ? '[不可选]' : '[可选]') + (x.value ? '=' + x.value : '') + (x.selected ? '[选中]' : ''); }); })()");
+  check("普通模式：没有测试条；厂商下拉里没有「模拟接口」；DeepSeek 可选并默认选中，火山方舟、阿里百炼不可选", (await pageN.eval("document.getElementById('mockBar').classList.contains('hidden')")) && !sn.some(x => has(x, "模拟接口")) && sn.some(x => x === "DeepSeek[可选]=deepseek[选中]") && sn.filter(x => has(x, "不可选")).length === 2 && (await st(pageN)).settings.vendor === "deepseek", sn.join(" | "));
   check("普通模式：上一次的文献已清除，在第 1 步", (await st(pageN)).step === 1 && (await st(pageN)).files.length === 0);
-  await pageN.type("#keyIn", "sk-anything");
-  check("普通模式：填了 Key 以后「测试连接」仍不可点（厂商没定）", await pageN.eval("document.querySelector('[data-act=\"test\"]').disabled"));
+  const s1 = await text(pageN, "#step1");
+  const modelOpts = await pageN.eval("(function(){ var s = document.querySelector('select[data-bind=\"model\"]'); return s ? { disabled: s.disabled, value: s.value, opts: Array.from(s.options).map(function(x){ return x.value; }) } : null; })()");
+  check("普通模式：文字模型可以选，默认 deepseek-flash，另一个是 deepseek-v4-pro；旁边写明看图模型固定是 deepseek-flash", !!modelOpts && modelOpts.disabled === false && modelOpts.value === "deepseek-flash" && modelOpts.opts.join(",") === "deepseek-flash,deepseek-v4-pro" && has(s1, "看图模型固定是 deepseek-flash"), JSON.stringify(modelOpts));
+  check("普通模式：单价表和时段表能看到（两个模型、空闲和高峰两列、时段规则、「按 2026 年 12 月的单价，实际以厂商账单为准」）", has(s1, "单价和时段") && has(s1, "按 2026 年 12 月的单价，实际以厂商账单为准") && has(s1, "空闲时段") && has(s1, "高峰时段") && has(s1, "9:00 至 12:00、14:00 至 18:00") && has(s1, "价格是高峰的一半") && has(s1, "0.02") && has(s1, "27") && has(s1, "deepseek-v4-pro"), "");
+  check("普通模式：「还没有 Key？」里有 DeepSeek 开放平台的链接和预计花费的范围，写明是估算", has(s1, "还没有 Key？") && has(s1, "https://platform.deepseek.com") && has(s1, "按 58 篇样本、用价格较低的模型估，跑一次大约") && /大约 \d+(\.\d+)? 至 \d+(\.\d+)? 元/.test(s1) && has(s1, "这是估算") && (await pageN.eval("document.querySelectorAll('#helpBox a[href=\"https://platform.deepseek.com\"]').length")) >= 1, "");
+  check("普通模式：没有 Key 时「测试连接」不可点，「下一步」不可点", (await pageN.eval("document.querySelector('[data-act=\"test\"]').disabled")) && (await st(pageN)).foot[2] === false);
   await pageN.shot("26-normal-mode.png");
+  await pageN.type("#keyIn", "sk-anything-not-real");
+  check("普通模式：填了 Key 以后「测试连接」可以点（这一段不点它，不发真实请求）", !(await pageN.eval("document.querySelector('[data-act=\"test\"]').disabled")));
+  check("普通模式：填了 Key 以前「下一步」还是不可点（测试连接还没成功）", (await st(pageN)).foot[2] === false && has((await st(pageN)).foot[3], "测试连接"));
+  await pageN.setSelect('select[data-bind="model"]', "deepseek-v4-pro");
+  await pageN.wait(200);
+  check("普通模式：改选文字模型 deepseek-v4-pro 以后存进设置，看图模型还是 deepseek-flash", (await st(pageN)).settings.model === "deepseek-v4-pro" && has(await text(pageN, "#step1"), "看图模型固定是 deepseek-flash"));
+  await pageN.eval("document.getElementById('priceBox').open = true; document.getElementById('helpBox').open = true; document.getElementById('priceBox').scrollIntoView({block: 'start'}); 1");
+  await pageN.wait(300);
+  await pageN.shot("27-normal-mode-price-help.png");
+  check("普通模式：这一段没有发出任何真实网络请求（页面的 fetch 没有被调用）", (await pageN.eval("window.__realFetch.length")) === 0, JSON.stringify(await pageN.eval("window.__realFetch")));
   await browser.closePage(pageN);
 
   /* ================= M. 一次选 62 个（测试报告缺陷 3；04 的 P4 ②③） ================= */
@@ -750,6 +773,10 @@ export async function run(page, env) {
   many.push(dup62);
   const pageM = await browser.newPage(URL_MOCK);
   await pageM.waitFor(READY, 20000);
+  /* K 段的普通模式页面改过本机设置（厂商、Key）：这里显式选回模拟接口、填回 Key，不靠上一次留下的 */
+  await pageM.setSelect('select[data-bind="vendor"]', "mock");
+  await pageM.type("#keyIn", "mock-key-123456");
+  await pageM.wait(200);
   await pageM.click('[data-act="test"]');
   await pageM.waitFor("window.fgm.getState().tested === true", 10000);
   await pageM.click("#btnNext");

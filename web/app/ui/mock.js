@@ -1,4 +1,5 @@
 /* 测试专用的模拟接口（04 的 P46、开发计划第 3 节第 7 条）。网址带 ?mock=1 才启用，平时不出现。
+   v0.3（第 2 步，2026-12-02）：「测试连接」的请求内容和中文说明搬到 core/connect.js，和真实厂商共用（请求形状一样、说明一样）。
    两部分：
    ①「测试连接」（第 1 步）：文字模型和看图模型各发一次很短的请求，哪一个失败就说明是哪一个（04 的 P41）。
      测试条上可以选这次的结果：正常、文字模型不能用、看图模型不能用、Key 无效、余额不足、接口报错、调用次数超限、超时、网络断开，
@@ -8,6 +9,7 @@
      重新请求的间隔、单次请求的超时在网址上设（mockRetryDelay、mockTimeout，单位秒），测试条只显示。 */
 
 import { createMockModel, OUTCOME } from "../core/model.js";
+import { buildTestRequests, describeTestResult, classifyTestResult } from "../core/connect.js";
 import { parseMockScenarios, SCENARIOS } from "../core/mock-cards.js";
 
 export function parseMock(search) {
@@ -36,7 +38,8 @@ export const SCENARIO_LABELS = Object.freeze({
   [SCENARIOS.BAD_KEY]: "Key 无效", [SCENARIOS.NO_BALANCE]: "Key 余额不足", [SCENARIOS.ONE_VERIFIED]: "只 1 条能核实", [SCENARIOS.SUMMARY_BAD]: "汇总时改写摘录",
 });
 
-/* 一次「测试连接」：返回 { ok, chat: {ok, kind}, vision: {ok, kind}, msg } */
+/* 一次「测试连接」（模拟接口）：返回 { ok, chat: {ok, kind}, vision: {ok, kind}, msg }。
+   请求和真实模式的一样（core/connect.js 的 buildTestRequests），说明也一样（describeTestResult） */
 export async function testConnection(kind) {
   const script = {
     "": [],
@@ -45,31 +48,17 @@ export async function testConnection(kind) {
     error: { default: OUTCOME.ERROR },
     rate_limit: { default: OUTCOME.RATE_LIMIT },
     timeout: { default: OUTCOME.TIMEOUT },
-    net: { default: OUTCOME.ERROR },
+    net: { default: OUTCOME.NETWORK },
     bad_key: { default: OUTCOME.BAD_KEY },
     no_balance: { default: OUTCOME.NO_BALANCE },
   }[kind] || [];
-  const model = createMockModel({
-    script,
-    errorMessage: kind === "net" ? "网络断开（模拟）" : "接口报错（模拟，HTTP 500）",
-    model: "mock",
-  });
-  const req = { messages: [{ role: "user", content: "ping" }] };
+  const model = createMockModel({ script, model: "mock" });
+  const reqs = buildTestRequests("deepseek");
   /* 超时：等 3 秒还没回来就算 */
   const withTimeout = p => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("timeout"), { kind: "timeout" })), 3000))]);
-  const settle = async p => { try { const r = await withTimeout(p); return { ok: true, kind: r.outcome }; } catch (e) { return { ok: false, kind: e?.kind || "error" }; } };
-  const [chat, vision] = await Promise.all([settle(model.chat(req)), settle(model.vision({ ...req, images: ["data:image/png;base64,iVBORw0KGgo="] }))]);
-  const result = { ok: chat.ok && vision.ok, chat, vision, msg: "" };
-  if (result.ok) result.msg = "连接成功：文字模型、看图模型都能连接。";
-  else if (kind === "bad_key" || (!chat.ok && chat.kind === "bad_key")) result.msg = "连接失败：Key 无效，Key 不对。请检查是不是复制完整了、有没有多出空格；改 Key 后再试。";
-  else if (kind === "no_balance" || (!chat.ok && chat.kind === "no_balance")) result.msg = "连接失败：Key 的余额不足。请到厂商的充值页充值，充完再点「测试连接」。已完成的文献都会保留。";
-  else if (kind === "timeout") result.msg = "连接失败：连接超时。请检查网络，稍后再点「测试连接」。";
-  else if (kind === "net") result.msg = "连接失败：网络断开。请检查网络，连上以后再点「测试连接」。";
-  else if (kind === "rate_limit") result.msg = "连接失败：厂商限制了调用次数。请等几分钟再点「测试连接」，不用手动重新请求。";
-  else if (kind === "error") result.msg = "连接失败：接口报错。请稍后再点「测试连接」；一直不行就检查 Key 和模型。";
-  else if (!chat.ok && !vision.ok) result.msg = "连接失败：文字模型和看图模型都不能用。请检查 Key，以及这两个模型有没有开通。";
-  else if (!chat.ok) result.msg = "连接失败：文字模型不能用，所选模型不能用。请到厂商控制台看这个模型有没有开通，或者换一个模型。看图模型可以连接。";
-  else result.msg = "连接失败：看图模型不能用，所选模型不能用。请到厂商控制台看这个模型有没有开通，或者换一个模型。文字模型可以连接。";
+  const settle = async p => { try { const r = await withTimeout(p); return { ok: true, kind: r.outcome }; } catch (e) { return classifyTestResult({ ok: false, kind: e?.kind || "error", network: !!e?.network }); } };
+  const [chat, vision] = await Promise.all([settle(model.chat(reqs.chat)), settle(model.vision(reqs.vision))]);
+  const result = { ok: chat.ok && vision.ok, chat, vision, msg: describeTestResult({ chat, vision }) };
   return result;
 }
 
