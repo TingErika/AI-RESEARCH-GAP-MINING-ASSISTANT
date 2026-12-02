@@ -1,6 +1,8 @@
 /* 单篇失败的类别和中文说明（04 的 TB110、TB118、第 5 节 ER04、ER08 至 ER14、ER26、ER47、ER48；4.4「出错时」）。
    纯函数。说明文字用 04 第 5 节的原句；04 只写了要点没给原句的，按原意写成一句话。
-   每一类：{ kind, title（一句话）, message（中文说明）, advice（处理办法）, retryable（重试有没有意义） } */
+   每一类：{ kind, title（一句话）, message（中文说明）, advice（处理办法）, retryable（重试有没有意义） }
+   第二段（主会话 2026-12-01 代定）：Key 无效、余额不足出现第一篇时整批自动停下，说明文字改成「处理已自动停止…改好以后再点继续处理」；
+   需识别的篇不再按失败处理（处理状态「等待」加原因，见 process-util.js 的 OCR_WAIT_REASON），NEED_OCR 这一类留着给第 5 步的识别用。 */
 
 import { PROBLEM_TEXT } from "./pdf-text.js";
 
@@ -50,13 +52,13 @@ const TEXT = Object.freeze({
   },
   [FAIL_KINDS.BAD_KEY]: {
     title: "Key 无效",
-    message: "Key 无效。处理进行中不能改 Key：请先「停止处理」，回到设置检查 Key（是不是复制完整了、有没有多出空格），改好以后再点「继续处理」。",
+    message: "Key 无效。处理已自动停止，不再发新的请求；已完成的文献都在。请回到设置检查 Key（是不是复制完整了、有没有多出空格），改好以后再点「继续处理」。",
     advice: "改 Key 后再试。",
   },
   [FAIL_KINDS.NO_BALANCE]: {
     title: "Key 余额不足",
-    message: "Key 的余额不足，这一篇没有处理。已完成的文献都在。",
-    advice: "请到厂商的充值页充值，充完再点「重试」。",
+    message: "Key 的余额不足。处理已自动停止，不再发新的请求；已完成的文献都在。",
+    advice: "请到厂商的充值页充值，充完再点「继续处理」。",
   },
   [FAIL_KINDS.BROKEN]: {
     title: "文件损坏",

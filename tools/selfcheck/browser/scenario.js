@@ -1,5 +1,8 @@
 /* 浏览器自测的场景：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
+   J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
+   刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
+   限流和网络断开时顶部的说明、自动降并发，每种模拟场景至少触发一次。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
@@ -43,6 +46,66 @@ function devWordsInSources() {
   const hints = Array.from(frame.matchAll(/return \[true, "下一步", false, "([^"]*)"\]/g)).map(m => m[1]);
   return { bad, hints };
 }
+/* 第 3 步「处理」用的小工具（J 段） */
+const RUN = page => page.eval("window.fgm.getRun()");
+const waitRun = (page, expr, ms = 60000, step = 150) => page.waitFor("(function(){ var r = window.fgm.getRun(); return " + expr + "; })()", ms, step);
+const itemOf = (r, code) => (r.items || []).find(i => new RegExp("^" + code + "[^0-9]").test(i.name));
+const samplePath = (samples, code) => samples.find(p => new RegExp("[\\\\/]" + code + "[^0-9]").test(p));
+/* 测试条上改卡片场景：按篇（N17:timeout 这种写法）、全局、延迟，都从界面上填 */
+async function setMock(page, { file, global, delay }) {
+  if (file !== undefined) await page.type("#mockFile", file);
+  if (global !== undefined) await page.setSelect("#mockScenario", global);
+  if (delay !== undefined) await page.type("#mockDelay", delay);
+  await page.wait(200);
+  return page.eval("window.fgm.mock.scenarios");
+}
+/* 真实点一下，等到 cond 为真；等不到就再点一次（最多 3 回）。鼠标按下和松开之间碰上页面重画会丢掉点击（页面已经推迟了重画），这里再兜一层 */
+async function clickUntil(page, sel, cond, tries = 3, ms = 5000) {
+  for (let i = 0; i < tries; i++) {
+    const c = await page.click(sel);
+    if (c === "disabled" || c === false) { await page.wait(250); continue; }
+    if (await page.waitFor(cond, ms, 150)) return true;
+    await page.wait(250);
+  }
+  return !!(await page.waitFor(cond, 300, 100));
+}
+/* 「清空并重来」→ 第 1 步 → 测试连接 → 下一步到第 2 步 */
+async function resetToStep2(page) {
+  const okReset = await clickUntil(page, "#mockReset", "document.getElementById('modal').classList.contains('on')", 2, 3000);
+  await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '清空'; }).click()");
+  await page.waitFor("window.fgm.getState().files.length === 0 && window.fgm.getState().step === 1", 10000);
+  await page.wait(150);
+  const okTest = await clickUntil(page, '[data-act="test"]', "window.fgm.getState().tested === true", 3, 5000);
+  if (!okReset || !okTest) {
+    const d = await page.eval("(function(){ var b = document.querySelector('[data-act=\"test\"]'); return { btn: b ? b.outerHTML.slice(0, 100) : null, modal: document.getElementById('modal').className, testRes: (document.getElementById('testRes') || {}).textContent, toasts: Array.from(document.querySelectorAll('#toasts .toast')).map(function(t){ return t.textContent; }), dead: window.fgm.getState().dead, mockTest: (document.getElementById('mockTest') || {}).value, ev: window.__ev || null }; })()");
+    console.log("resetToStep2 诊断：" + JSON.stringify({ okReset, okTest, d }).slice(0, 1800) + " | errors " + JSON.stringify(page.errors()));
+  }
+  await clickUntil(page, "#btnNext", "window.fgm.getState().step === 2", 2, 3000);
+  await page.wait(200);
+  return okReset && okTest;
+}
+/* 加文件：codes 里是样本编号（如 "A2"）或者完整路径（fixtures 里的 garbage.pdf 这种），等检查完 */
+async function upload(page, samples, codes) {
+  const list = codes.map(c => (/[\\/]/.test(c) ? c : samplePath(samples, c)));
+  await page.files("#fileIn", list);
+  await page.waitFor("window.fgm.getState().files.length === " + list.length + " && window.fgm.getState().checking === 0", 120000, 300);
+  return (await st(page)).files;
+}
+/* 处理期间盯着页面顶部和 pipeline 的 banner，记出现过哪些话，直到 until(r) 为真 */
+async function watchRun(page, until, ms = 90000) {
+  const seen = new Set();
+  const t0 = Date.now();
+  for (;;) {
+    const r = await RUN(page);
+    if (r.banner) seen.add(r.banner);
+    const t = await page.eval("(document.getElementById('topMsg') || {}).textContent || ''");
+    if (t) seen.add("顶部：" + t.slice(0, 40));
+    if (until(r) || Date.now() - t0 > ms) return { r, seen: Array.from(seen) };
+    await page.wait(120);
+  }
+}
+const cardNames = page => page.eval("Array.from(document.querySelectorAll('#step3 .card .nm')).map(function(e){ return e.textContent.slice(0, 3).replace(/_$/, ''); })");
+const cardOf = (page, code) => page.eval("(function(){ var cs = Array.from(document.querySelectorAll('#step3 .card')); var c = cs.find(function(x){ return /^" + code + "[^0-9]/.test((x.querySelector('.nm') || {}).textContent || ''); }); return c ? c.textContent : ''; })()");
 
 export async function run(page, env) {
   const { check, url, samples, fixtures, browser } = env;
@@ -385,22 +448,271 @@ export async function run(page, env) {
   await page.waitFor(READY, 20000);
   check("换回 Chrome 的标识后不再提示", await page.eval("document.getElementById('browserNote').classList.contains('hidden')"));
 
-  /* ================= J. 占位的第 3 屏 + 每一屏的按钮都点一遍 ================= */
-  await page.click('[data-act="start"]');
+  /* ================= J. 第 3 步「处理」（第 3 步第二段；04 的 4.4、TB107 至 TB110、TB118、TB120、P2、P3、P32、P34、P39、P48）================= */
+  /* 这一屏的自动重新请求在网址上把间隔设成 2 秒、单次超时 1 秒（mockRetryDelay、mockTimeout），不然一次要等 10、30、60 秒。
+     模拟场景都从测试条上填（按篇 N17:timeout 这种写法、全局、延迟），每种场景至少触发一次 */
+  await waitSaved(page);
+  await page.goto(url + "?mock=1&mockRetryDelay=2&mockTimeout=1", 800);
+  await page.waitFor(READY, 20000);
+  await page.wait(400);
+  /* 诊断用：记到达 document 的鼠标事件（J 段出错时打印） */
+  await page.eval("window.__ev = []; ['mousedown','mouseup','click'].forEach(function(t){ document.addEventListener(t, function(e){ window.__ev.push(t + ' ' + (e.target.outerHTML || '').slice(0, 50) + ' @' + e.clientX + ',' + e.clientY + ' vp=' + window.innerWidth + 'x' + window.innerHeight + ' sy=' + window.scrollY); }, true); });");
+  check("测试条上有卡片场景的设置：全局场景下拉、按篇填写框、延迟；写明现在的重新请求间隔和超时", await page.eval("!!document.getElementById('mockScenario') && !!document.getElementById('mockFile') && !!document.getElementById('mockDelay')") && has(await text(page, "#mockNote"), "重新请求间隔 2 秒") && has(await text(page, "#mockNote"), "单次超时 1 秒"), await text(page, "#mockNote"));
+  check("模拟接口的配置从网址来：重新请求间隔 2 秒、超时 1 秒", (await page.eval("window.fgm.mock.numbers.retryDelaySec")) === 2 && (await page.eval("window.fgm.mock.numbers.timeoutSec")) === 1);
+
+  /* ---- J1. 正常出卡片：顺序、标识、核实状态、解释文字、5 项、查看原文、结束后的用量和费用 ---- */
+  await resetToStep2(page);
   s = await st(page);
-  const ph = await text(page, "#step3");
-  /* 测试报告缺陷 4（04 的 4.1、AC45）：「下一步」旁边写还差什么，页面上没有「开发步」这类词 */
-  check("点「开始分析」进第 3 屏：占位，写「这一步还没有做」；「下一步」不可点，旁边写「还差：…」；第 3 屏里没有「开发步」", s.step === 3 && s.maxStep === 3 && has(ph, "这一步还没有做") && !has(ph, "开发步") && s.foot[2] === false && has(s.foot[3], "还差") && !has(s.foot[3], "开发步"), ph.slice(0, 80) + " | " + s.foot[3]);
-  /* 第 4 至 7 屏现在走不到（步骤条不能点）：把 renderPlaceholder 拿出来，给它一个假状态直接画，看文字 */
+  check("J1 准备：「清空并重来」以后在第 2 步、清单为空、测试连接成功、「开始分析」不可点（还没有文献）", s.step === 2 && s.files.length === 0 && s.tested === true && s.foot[0] === false, "step " + s.step + " files " + s.files.length + " tested " + s.tested + " readOnly " + s.readOnly + " foot " + JSON.stringify(s.foot));
+  const cfg1 = await setMock(page, { file: "N17:timeout,W05:refuse", global: "", delay: "200" });
+  check("测试条上按篇填 N17:timeout,W05:refuse、延迟 200：配置立刻生效，说明里写出来", !!cfg1.byName.N17 && cfg1.byName.N17 === "timeout" && cfg1.byName.W05 === "refuse" && cfg1.delayMs === 200 && has(await text(page, "#mockNote"), "N17→超时") && has(await text(page, "#mockNote"), "延迟：200 毫秒"), JSON.stringify(cfg1));
+  await page.type("#mockFile", "");
+  const cfgCleared = await page.eval("window.fgm.mock.scenarios");
+  check("测试条上清掉按篇设置：配置跟着清空", Object.keys(cfgCleared.byName).length === 0 && cfgCleared.delayMs === 200, JSON.stringify(cfgCleared) + " | 输入框 " + JSON.stringify(await page.eval("document.getElementById('mockFile').value")) + " | step " + (await st(page)).step);
+  await upload(page, samples, ["N06", "A9", "W07", "A3", "A7", "A1"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  await page.wait(250);
+  s = await st(page);
+  const t3 = await text(page, "#step3");
+  check("点「开始分析」进第 3 屏「处理」：开始处理，有「停止处理」，写「已处理 N 篇 / 共 N 篇」「预计剩余时间」；「下一步」不可点，旁边写「还差：还有 N 篇在处理」", s.step === 3 && s.maxStep === 3 && s.foot[2] === false && has(s.foot[3], "还差：还有") && has(t3, "停止处理") && has(t3, "已处理") && has(t3, "共 6 篇") && has(t3, "预计剩余时间") && !has(t3, "开发步"), s.foot[3] + " | " + t3.slice(0, 60));
+  check("第 3 屏有提醒语「处理期间不要关闭页面、不要让电脑休眠」（原句）和「正在识别的篇」这一项（现在没有识别功能，照实写）", has(t3, "处理期间不要关闭页面、不要让电脑休眠") && has(t3, "正在识别的篇：没有。") && !has(t3, "识别中"));
+  check("要点卡片区域有一处「AI 生成」标识和「处理完一篇显示一篇，可以先翻看。」；核实状态的解释文字在卡片上方", (await page.eval("Array.from(document.querySelectorAll('#step3 .row .ai-tag')).filter(function(e){ return e.textContent === 'AI 生成'; }).length")) === 1 && has(t3, "处理完一篇显示一篇，可以先翻看。") && has(t3, "「已核实」只表示这句话出自原文（识别页是出自识别出的文字），不表示它一定支撑这条结论。"));
+  await page.shot("25-step3-running.png");
+  const fin1 = await waitRun(page, "r.status === 'finished'", 60000);
+  await page.wait(300);
+  const r1 = await RUN(page);
+  s = await st(page);
+  const names1 = await cardNames(page);
+  check("处理结束：6 篇都已完成、0 篇失败；卡片按页数从少到多出（N06 4 页、A9 15、W07 15、A3 24、A7 30、A1 47）", fin1 && r1.done === 6 && r1.total === 6 && r1.failed === 0 && names1.join(",") === "N06,A9,W07,A3,A7,A1", names1.join(",") + " | done " + r1.done + "/" + r1.total);
+  const cardsInfo = await page.eval("(function(){ return Array.from(document.querySelectorAll('#step3 .card')).filter(function(c){ return c.querySelector('.card-title'); }).map(function(c){ return { nm: (c.querySelector('.nm') || {}).textContent.slice(0, 3), items: Array.from(c.querySelectorAll('.it b')).map(function(b){ return b.textContent; }), ai: c.querySelectorAll('.it .small.muted').length, quotes: c.querySelectorAll('.it .ex:not(.miss)').length, verified: c.querySelectorAll('.vf.y').length, unverified: c.querySelectorAll('.vf.n').length, pages: c.querySelectorAll('.it .meta').length, see: c.querySelectorAll('[data-act=\"seeQuote\"]').length }; }); })()");
+  const ITEMS = ["研究问题", "数据或材料", "方法", "主要结论", "作者自己提到的不足与未来方向"];
+  check("每张卡片 5 项（研究问题、数据或材料、方法、主要结论、作者自己提到的不足与未来方向），每项带原文摘录、页码、「查看原文」，概括旁写「AI 生成」", cardsInfo.length === 6 && cardsInfo.every(c => JSON.stringify(c.items) === JSON.stringify(ITEMS) && c.ai === 5 && c.see === 5 && c.quotes >= 4), JSON.stringify(cardsInfo.map(c => [c.nm, c.items.length, c.ai, c.quotes, c.see])));
+  check("每条摘录有核实状态：中文文献 5 条「已核实」、0 条「未核实」；已核实的条数和 pipeline 记的一致", cardsInfo.filter(c => c.nm !== "W07").every(c => c.verified === 5 && c.unverified === 0) && cardsInfo.every(c => { const it = itemOf(r1, c.nm); return it && it.verifiedCount === c.verified; }), JSON.stringify(cardsInfo.map(c => [c.nm, c.verified, c.unverified])));
+  const w07 = cardsInfo.find(c => c.nm === "W07");
+  const w07text = await cardOf(page, "W07");
+  check("英文文献（W07）：英文摘录后面有中文翻译，旁标「AI 翻译」；写「英文摘录保留原文，后面附中文翻译（AI 翻译）。」", !!w07 && (await page.eval("(function(){ var cs = Array.from(document.querySelectorAll('#step3 .card')); var c = cs.find(function(x){ return /^W07[^0-9]/.test((x.querySelector('.nm') || {}).textContent || ''); }); return c ? c.querySelectorAll('.tr .ai-tag').length : 0; })()")) >= 3 && has(w07text, "AI 翻译") && has(w07text, "英文摘录保留原文，后面附中文翻译（AI 翻译）。"), w07text.slice(0, 120));
+  const t3f = await text(page, "#step3");
+  check("处理结束后显示实际用量和费用：输入、输出 tokens，费用按「测试用」假单价算，用时；模拟单价标明「测试用」", has(t3f, "处理结束。实际用量：输入") && has(t3f, "tokens") && has(t3f, "费用：") && has(t3f, "测试用假单价") && has(t3f, "用时约") && r1.usage.total.requests > 6 && r1.usage.priceText.indexOf("测试用") >= 0, t3f.slice(t3f.indexOf("处理结束。"), t3f.indexOf("处理结束。") + 140));
+  check("处理结束：「下一步」可以点，旁边写「勾选的文献都处理完了，可以进入下一步」", s.foot[2] === true && has(s.foot[3], "勾选的文献都处理完了"), s.foot[3]);
+  await page.shot("26-step3-finished.png");
+  const clips3 = await page.clips("27-step3-cards", 1400);
+  check("第 3 屏长页面截图 " + clips3.names.length + " 段（要自己看）", true, "页面高 " + clips3.full);
+  /* 查看原文：已核实的跳到那一页并标亮 */
+  await page.click('#step3 [data-act="seeQuote"]');
+  check("点卡片上的「查看原文」：原文栏打开、跳到摘录所在页并标亮，说明「黄色标亮的是这句摘录」", await page.waitFor("document.getElementById('reader').classList.contains('open') && window.fgm.getState().reader.highlights > 0 && !!document.querySelector('#pageView canvas')", 30000) && has(await text(page, "#readerNote"), "黄色标亮的是这句摘录"), JSON.stringify((await st(page)).reader));
+  await page.wait(400);
+  await page.shot("28-step3-see-quote.png");
+  await page.click("#readerClose");
+  await page.wait(400);
+  await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 3000);
+  s = await st(page);
+  check("点「下一步」进第 4 屏「确认」（还是占位，「这一步还没有做」）；「下一步」不可点", s.step === 4 && s.maxStep === 4 && has(await text(page, "#step4"), "这一步还没有做") && s.foot[2] === false && has(s.foot[3], "还差"));
+  await clickUntil(page, '#stepper li[data-n="3"]', "window.fgm.getState().step === 3", 2, 3000);
+  check("从第 4 屏回到第 3 屏，卡片还在", (await st(page)).step === 3 && (await cardNames(page)).length === 6);
+
+  /* ---- J2. 处理中改 Key 被锁；停止和继续；停止后改 Key，继续前出确认（P2、P3、TB120） ---- */
+  await resetToStep2(page);
+  await setMock(page, { file: "", delay: "800" });
+  await upload(page, samples, ["A2", "A3", "A7", "A8", "A9", "B2", "B3", "B4"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  await page.wait(150);
+  await clickUntil(page, '#stepper li[data-n="1"]', "window.fgm.getState().step === 1", 2, 3000);
+  s = await st(page);
+  const lock1 = await page.eval("(function(){ var k = document.getElementById('keyIn'); var v = document.querySelector('select[data-bind=\"vendor\"]'); return { keyDisabled: k.disabled, vendorDisabled: v.disabled, clearDisabled: document.querySelector('[data-act=\"keyClear\"]').disabled, lockMsg: (document.getElementById('lockMsg') || {}).textContent || '', testDisabled: document.querySelector('[data-act=\"test\"]').disabled }; })()");
+  await page.eval("(function(){ var k = document.getElementById('keyIn'); k.value = 'hacked-key'; k.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await page.wait(200);
+  check("处理进行中回到设置：Key 填写框、厂商选择框、「清除 Key」都锁住，旁边写「处理结束后才能修改」；程序改输入框也不生效（Key 还是原来的 15 位）", lock1.keyDisabled && lock1.vendorDisabled && lock1.clearDisabled && has(lock1.lockMsg, "处理结束后才能修改") && (await st(page)).settings.keyLength === 15, JSON.stringify(lock1));
+  await page.shot("29-step1-locked.png");
+  await clickUntil(page, '#stepper li[data-n="3"]', "window.fgm.getState().step === 3", 2, 3000);
+  check("处理进行中可以回到第 3 屏看（P2「往回走」）", (await st(page)).step === 3);
+  await waitRun(page, "r.done >= 1", 30000);
+  const beforeStop = await RUN(page);
+  const cardsBefore = (await cardNames(page)).length;
+  await clickUntil(page, '[data-act="stop"]', "window.fgm.getRun().status === 'stopped'", 2, 4000);
+  await waitRun(page, "r.status === 'stopped' && r.inflight === 0", 20000);
+  await page.wait(1500);
+  const afterStopA = await RUN(page);
+  await page.wait(2500);
+  const afterStopB = await RUN(page);
+  s = await st(page);
+  const t3s = await text(page, "#step3");
+  const stopParts = { stopped: afterStopB.status === "stopped", box: !!(await page.eval("document.getElementById('stoppedBox') && document.getElementById('stoppedBox').textContent.indexOf('继续处理') >= 0")), resumeBtn: !!(await page.eval("document.querySelector('[data-act=\"resume\"]')")), noStopBtn: !(await page.eval("document.querySelector('[data-act=\"stop\"]')")), foot: s.foot[2] === false && has(s.foot[3], "已停止。点「继续处理」接着做") };
+  check("点「停止处理」：状态「已停止」，写「点「继续处理」从没做完的那一篇接着做」，出现「继续处理」、「停止处理」消失；「下一步」不可点，旁边写「已停止。点「继续处理」接着做」", Object.values(stopParts).every(Boolean), JSON.stringify(stopParts) + " | " + t3s.slice(0, 80));
+  check("停止以后不再有新的请求（停止后 " + (afterStopB.requests - afterStopA.requests) + " 次；停时有 " + (afterStopB.requests - beforeStop.requests) + " 次在途、都返回了），已出的 " + cardsBefore + " 张卡片还在", afterStopB.requests === afterStopA.requests && (await cardNames(page)).length >= cardsBefore && cardsBefore >= 1, "requests " + beforeStop.requests + " → " + afterStopA.requests + " → " + afterStopB.requests);
+  await page.shot("30-step3-stopped.png");
+  /* 停止以后可以改 Key：改了再点「继续处理」先出确认（P2） */
+  await clickUntil(page, '#stepper li[data-n="1"]', "window.fgm.getState().step === 1", 2, 3000);
+  check("停止以后回到设置：Key 可以改了，没有「处理结束后才能修改」", await page.eval("!document.getElementById('keyIn').disabled && !document.getElementById('lockMsg')"));
+  await page.type("#keyIn", "mock-key-987654");
+  await page.wait(300);
+  await clickUntil(page, '#stepper li[data-n="3"]', "window.fgm.getState().step === 3", 2, 3000);
+  check("停止后改了 Key：pipeline 记下「设置改过」，继续以前要确认", (await RUN(page)).settingsChanged === true && (await RUN(page)).needsConfirm === true);
+  await clickUntil(page, '[data-act="resume"]', "document.getElementById('modal').classList.contains('on')", 2, 3000);
+  await page.wait(300);
+  const modalTxt = await text(page, "#modalBox");
+  const modalOn = await page.eval("document.getElementById('modal').classList.contains('on')");
+  check("点「继续处理」先出确认框，原句「剩下的文献将用新的模型处理，费用按新的单价算」", modalOn && has(modalTxt, "剩下的文献将用新的模型处理，费用按新的单价算"), modalTxt);
+  await page.shot("31-step3-resume-confirm.png");
+  await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '取消'; }).click()");
+  await page.wait(400);
+  check("点「取消」不继续：还是「已停止」", (await RUN(page)).status === "stopped");
+  await clickUntil(page, '[data-act="resume"]', "document.getElementById('modal').classList.contains('on')", 2, 3000);
+  await page.wait(300);
+  await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '确定'; }).click()");
+  check("点「确定」才继续：状态回到「处理中」", await waitRun(page, "r.status === 'running'", 5000));
+  const fin2 = await waitRun(page, "r.status === 'finished'", 90000);
+  const r2 = await RUN(page);
+  check("继续以后从没做完的接着做：8 篇都已完成，停止前的卡片都还在（" + cardsBefore + " 张），设置改过的标记清掉", fin2 && r2.done === 8 && r2.total === 8 && r2.failed === 0 && (await cardNames(page)).length === 8 && r2.settingsChanged === false, "done " + r2.done + "/" + r2.total + " | names " + (await cardNames(page)).join(","));
+  await page.shot("32-step3-resumed-finished.png");
+
+  /* ---- J3. 处理到一半刷新，回来接着做（4.4「刷新或中断」、TB111）；处理结束后追加文件，点「处理新增的 N 篇」（P32） ---- */
+  await resetToStep2(page);
+  await setMock(page, { file: "", delay: "800" });
+  await upload(page, samples, ["A9", "B2", "B3", "N06"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  await waitRun(page, "r.done >= 1", 30000);
+  const rBefore = await RUN(page);
+  const doneBefore = rBefore.items.filter(i => i.proc === "done").map(i => i.name.slice(0, 3));
+  await waitSaved(page);
+  await page.reload(800);
+  await page.waitFor(READY, 20000);
+  await page.wait(600);
+  /* 刷新以后测试条按网址重置（延迟不再有）；场景和延迟只在网址上，这里把延迟填回去，后面的请求不要太快也不要超过超时 */
+  await setMock(page, { file: "", delay: "800" });
+  const rAfter = await RUN(page);
+  s = await st(page);
+  check("处理到一半刷新：回到第 3 屏，处理接着做（不用手点），提示「页面被重新加载过，接着处理没做完的文献」；刷新前已完成的 " + doneBefore.length + " 篇（" + doneBefore.join("、") + "）卡片还在", s.step === 3 && ["running", "finished"].includes(rAfter.status) && (await toasts(page)).some(t => has(t, "接着处理没做完")) && doneBefore.every(n => (rAfter.items.find(i => i.name.startsWith(n)) || {}).proc === "done"), "status " + rAfter.status + " | toasts " + (await toasts(page)).join(" / "));
+  await page.shot("33-step3-after-reload.png");
+  await waitRun(page, "r.status === 'finished'", 60000);
+  check("刷新回来接着做完：4 篇都已完成", (await RUN(page)).done === 4 && (await cardNames(page)).length === 4, "done " + (await RUN(page)).done);
+  /* 处理结束以后追加文件 */
+  await clickUntil(page, '#stepper li[data-n="2"]', "window.fgm.getState().step === 2", 2, 3000);
+  await upload(page, samples, ["N26", "N27"]);
+  await clickUntil(page, "#btnNext", "window.fgm.getState().step === 3", 2, 3000);
+  await page.wait(300);
+  s = await st(page);
+  const t3n = await text(page, "#step3");
+  check("处理结束后回到「上传」追加 2 篇，回到处理：出现「处理新增的 2 篇」，不自动处理；「下一步」不可点，旁边写还有 2 篇新增的没有处理", s.step === 3 && has(t3n, "处理新增的 2 篇") && (await RUN(page)).pendingNew === 2 && (await RUN(page)).done === 4 && s.foot[2] === false && has(s.foot[3], "2 篇新增"), s.foot[3]);
+  await page.shot("34-step3-pending-new.png");
+  await clickUntil(page, '[data-act="processNew"]', "window.fgm.getRun().pendingNew === 0", 2, 4000);
+  const fin3 = await waitRun(page, "r.status === 'finished' && r.pendingNew === 0", 60000);
+  await page.wait(300);
+  s = await st(page);
+  check("点「处理新增的 2 篇」：新增的处理完，6 篇都已完成，按钮消失，「下一步」可以点", fin3 && (await RUN(page)).done === 6 && !has(await text(page, "#step3"), "处理新增的") && s.foot[2] === true, "done " + (await RUN(page)).done);
+
+  /* ---- J4. 失败、四种出错的文案（TB118）、重试成功、不带它继续、需识别的篇「等待」加原因、限流和网络断开时顶部的说明、自动降并发 ---- */
+  await resetToStep2(page);
+  await setMock(page, { file: "A2:error,B2:network,W07:quota", delay: "0" });
+  await upload(page, samples, ["A2", "B2", "W07", "N17", fixtures.garbage, fixtures.encrypted]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  const w4 = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 90000);
+  const r4 = w4.r;
+  await page.wait(400);   /* 结束以后这一屏 60 毫秒后才重画，等它画完再读页面 */
+  s = await st(page);
+  const fA2 = itemOf(r4, "A2"), fB2 = itemOf(r4, "B2"), fW07 = itemOf(r4, "W07"), fN17 = itemOf(r4, "N17"), fG = itemOf(r4, "garbage"), fE = itemOf(r4, "encrypted");
+  check("自动重新请求 3 次仍不行按失败：接口报错（A2）、网络断开（B2）、调用次数超限（W07）各发 4 次", fA2.proc === "fail" && fA2.fail.kind === "error" && fA2.requestAttempts === 4 && fB2.proc === "fail" && fB2.fail.kind === "network" && fB2.requestAttempts === 4 && fW07.proc === "fail" && fW07.fail.kind === "rate_limit" && fW07.requestAttempts === 4, [fA2, fB2, fW07].map(i => i.proc + ":" + (i.fail || {}).kind + ":" + i.requestAttempts).join(" | "));
+  const cA2 = await cardOf(page, "A2"), cB2 = await cardOf(page, "B2"), cW07 = await cardOf(page, "W07"), cG = await cardOf(page, "garbage"), cE = await cardOf(page, "encrypted"), cN17 = await cardOf(page, "N17");
+  const skipBtns0 = await page.eval("document.querySelectorAll('#step3 [data-act=\"skip\"]').length");
+  check("出错的篇在那一篇上标出「失败」，有中文说明和处理办法、「重试」；第一回失败没有「不带它继续」的按钮", [cA2, cB2, cW07, cG, cE].every(c => has(c, "失败") && has(c, "处理失败：") && has(c, "处理办法：") && has(c, "重试")) && skipBtns0 === 0, "不带它继续的按钮 " + skipBtns0 + " 个 | " + [cA2, cB2, cW07, cG, cE].map(c => c.indexOf("处理失败：") >= 0 && c.indexOf("处理办法：") >= 0).join(",") + " | " + cE.slice(0, 160));
+  check("TB118 四种出错在篇目上各有中文说明和处理办法：Key 无效见 J5；网络断开「网络断开。自动重新请求 3 次仍不通，网络恢复后才能接着处理」；调用次数超限「厂商限制了调用次数，正在自动等待」；文件损坏「文件不完整，或者不是有效的 PDF，打不开，做不了要点卡片。」", has(cB2, "网络断开") && has(cB2, "自动重新请求 3 次仍不通，网络恢复后才能接着处理") && has(cB2, "检查网络") && has(cW07, "调用次数超限") && has(cW07, "厂商限制了调用次数，正在自动等待") && has(cW07, "不用手动重新请求") && has(cG, "文件损坏") && has(cG, "文件不完整，或者不是有效的 PDF，打不开，做不了要点卡片。") && has(cG, "可以「重试」；仍失败可以取消勾选，或者不带它继续"), (cB2 + " || " + cW07 + " || " + cG).slice(0, 300));
+  check("带密码的篇也有说明「这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。」和处理办法", has(cE, "带密码") && has(cE, "这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。") && has(cE, "回到「上传」给这一篇填密码再「重试」"), cE.slice(0, 120));
+  check("需识别的篇（N17）：处理状态「等待」加原因「需要识别，识别功能做好以后再处理」，不算失败、不计入剩余，这一步不受它挡", fN17.proc === "wait" && fN17.waitReason === "需要识别，识别功能做好以后再处理" && fN17.fail === null && r4.ocrWaiting === 1 && r4.failed === 5 && has(cN17, "等待") && has(cN17, "需要识别，识别功能做好以后再处理") && has(await text(page, "#ocrLine"), "需识别的 1 篇在等待：N17"), cN17.slice(0, 100) + " | failed " + r4.failed + " ocrWaiting " + r4.ocrWaiting);
+  check("限流时页面顶部说明「厂商限制了调用次数，正在自动等待」（ER10），网络断开时「网络断开，网络恢复后自动接着处理」（ER11），并且自动降了并发（现在 " + r4.concurrency + "）", w4.seen.some(t => has(t, "厂商限制了调用次数，正在自动等待")) && w4.seen.some(t => has(t, "网络断开，网络恢复后自动接着处理")) && r4.concurrency < 3, w4.seen.join(" || "));
+  check("还有没重试过的失败篇：「下一步」不可点，旁边写「还差：5 篇失败了，点「重试」，或者「不带它继续」」", s.foot[2] === false && has(s.foot[3], "还差：5 篇失败"), s.foot[3]);
+  await page.shot("35-step3-failures.png");
+  const clips4 = await page.clips("36-step3-failures", 1400);
+  check("出错篇目的长页面截图 " + clips4.names.length + " 段（要自己看）", true, "页面高 " + clips4.full);
+  /* 重试成功：把 B2 的场景去掉，点「重试」 */
+  const reqBeforeRetry = r4.requests;
+  await setMock(page, { file: "A2:error,W07:quota" });
+  await clickUntil(page, '#step3 [data-act="retry"][data-id="' + fB2.id + '"]', "window.fgm.getRun().items.find(function(i){ return i.id === '" + fB2.id + "'; }).retries === 1", 2, 3000);
+  await waitRun(page, "(window.fgm.getRun().items.find(function(i){ return i.id === '" + fB2.id + "'; }) || {}).proc === 'done'", 30000);
+  const rB2 = await RUN(page);
+  check("一篇失败后改好再点「重试」：只重做这一篇，重试成功出了卡片（retries 记 1），别的篇不动", itemOf(rB2, "B2").proc === "done" && itemOf(rB2, "B2").retries === 1 && !!rB2.cards[fB2.id] && itemOf(rB2, "A2").proc === "fail" && rB2.requests > reqBeforeRetry, "requests " + reqBeforeRetry + " → " + rB2.requests);
+  /* 重试仍失败：A2 还是报错，点「重试」再失败一次，出现「不带它继续」 */
+  await clickUntil(page, '#step3 [data-act="retry"][data-id="' + fA2.id + '"]', "window.fgm.getRun().items.find(function(i){ return i.id === '" + fA2.id + "'; }).retries === 1", 2, 3000);
+  await waitRun(page, "(window.fgm.getRun().items.find(function(i){ return i.id === '" + fA2.id + "'; }) || {}).retries === 1 && (window.fgm.getRun().items.find(function(i){ return i.id === '" + fA2.id + "'; }) || {}).proc === 'fail'", 30000);
+  await page.wait(300);
+  const cA2b = await cardOf(page, "A2");
+  const skipBtnA2 = await page.eval("!!document.querySelector('#step3 [data-act=\"skip\"][data-id=\"" + fA2.id + "\"]')");
+  check("重试仍失败：这一篇还是失败，出现「不带它继续」的按钮（只重试过一次的才有）", skipBtnA2 && itemOf(await RUN(page), "A2").retries === 1 && (await page.eval("document.querySelectorAll('#step3 [data-act=\"skip\"]').length")) === 1, cA2b.slice(0, 80));
+  await clickUntil(page, '#step3 [data-act="skip"][data-id="' + fA2.id + '"]', "window.fgm.getRun().items.find(function(i){ return i.id === '" + fA2.id + "'; }).skip === true", 2, 3000);
+  await page.wait(300);
+  const rSkip = await RUN(page);
+  check("点「不带它继续」：这一篇保持失败、不计入总数和剩余（共 5 篇；B2 已重试成功，失败的是 W07、garbage、encrypted 3 篇），按钮消失；页面上照常标出", itemOf(rSkip, "A2").skip === true && itemOf(rSkip, "A2").proc === "fail" && rSkip.total === 5 && rSkip.failed === 3 && !(await page.eval("!!document.querySelector('#step3 [data-act=\"skip\"][data-id=\"" + fA2.id + "\"]')")) && has(await cardOf(page, "A2"), "失败"), "total " + rSkip.total + " failed " + rSkip.failed);
+  /* 带密码的「重试」先问密码 */
+  await clickUntil(page, '#step3 [data-act="retry"][data-id="' + fE.id + '"]', "document.getElementById('modal').classList.contains('on')", 2, 3000);
+  await page.wait(300);
+  check("带密码的篇点「重试」：先出密码框（这一篇带密码）", await page.eval("document.getElementById('modal').classList.contains('on')") && has(await text(page, "#modalBox"), "这一篇带密码") && !!await page.eval("document.getElementById('retryPw')"));
+  await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '取消'; }).click()");
+  await page.shot("37-step3-after-skip.png");
+
+  /* ---- J5. Key 无效时整批自动停下，改好以后继续；余额不足同样（主会话代定；ER08、ER09） ---- */
+  await resetToStep2(page);
+  await setMock(page, { file: "A9:bad_key", delay: "300" });
+  await upload(page, samples, ["A9", "B2", "B3", "A3", "A7", "A8"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  const stopped5 = await waitRun(page, "r.status === 'stopped' && r.inflight === 0", 30000);
+  await page.wait(800);
+  const r5 = await RUN(page);
+  s = await st(page);
+  const t5 = await text(page, "#step3");
+  const top5 = await text(page, "#topMsg");
+  check("第一篇因 Key 无效失败：整批自动停下，状态「已停止」并写原因「Key 无效」；页面顶部说明「处理已自动停止：Key 无效」和处理办法", stopped5 && r5.status === "stopped" && r5.stopReason && r5.stopReason.kind === "bad_key" && has(t5, "已停止") && has(t5, "Key 无效") && has(top5, "处理已自动停止：Key 无效") && has(top5, "改 Key 后再试"), top5.slice(0, 120));
+  check("不再发新的请求：一共 " + r5.requests + " 次，全部是 A9（1 次）和同时在做的 B3、B2 发的；A3、A7、A8 一次都没发", r5.requests === itemOf(r5, "A9").requestAttempts + itemOf(r5, "B3").requestAttempts + itemOf(r5, "B2").requestAttempts && itemOf(r5, "A9").requestAttempts === 1 && ["A3", "A7", "A8"].every(c => itemOf(r5, c).requestAttempts === 0 && itemOf(r5, c).proc === "wait") && itemOf(r5, "A9").fail.kind === "bad_key", r5.items.map(i => i.name.slice(0, 2) + ":" + i.proc + ":" + i.requestAttempts).join(" "));
+  check("停下以后：「继续处理」可以点；「下一步」不可点，旁边写「已停止：Key 无效。改好以后点「继续处理」」；设置可以改了", await page.eval("!document.querySelector('[data-act=\"resume\"]').disabled") && s.foot[2] === false && has(s.foot[3], "已停止：Key 无效") && r5.canEditSettings === true, s.foot[3]);
+  await page.shot("38-step3-auto-stop.png");
+  const cA9 = await cardOf(page, "A9");
+  check("Key 无效的篇上的说明：「Key 无效。处理已自动停止，不再发新的请求；已完成的文献都在…」，处理办法「改 Key 后再试。」", has(cA9, "Key 无效。处理已自动停止，不再发新的请求") && has(cA9, "改 Key 后再试"), cA9.slice(0, 120));
+  await setMock(page, { file: "" });
+  await clickUntil(page, '[data-act="resume"]', "window.fgm.getRun().status !== 'stopped'", 2, 4000);
+  const fin5 = await waitRun(page, "r.status === 'finished'", 60000);
+  const r5b = await RUN(page);
+  check("改好以后点「继续处理」：从没做完的接着做，因这个原因失败的 A9 也接着做，6 篇都已完成", fin5 && r5b.done === 6 && r5b.total === 6 && itemOf(r5b, "A9").proc === "done" && r5b.stopReason === null, "done " + r5b.done + " | " + r5b.items.map(i => i.name.slice(0, 2) + ":" + i.proc).join(" "));
+  /* 余额不足 */
+  await resetToStep2(page);
+  await setMock(page, { file: "N06:no_balance", delay: "0" });
+  await upload(page, samples, ["N06", "N26"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  await waitRun(page, "r.status === 'stopped' && r.inflight === 0", 30000);
+  await page.wait(300);
+  const r5c = await RUN(page);
+  check("Key 余额不足同样整批自动停下：顶部「处理已自动停止：Key 余额不足」，篇目上写「Key 的余额不足。处理已自动停止」，处理办法去充值", r5c.status === "stopped" && r5c.stopReason.kind === "no_balance" && has(await text(page, "#topMsg"), "处理已自动停止：Key 余额不足") && has(await cardOf(page, "N06"), "Key 的余额不足。处理已自动停止") && has(await cardOf(page, "N06"), "充值"), (await text(page, "#topMsg")).slice(0, 100));
+  await setMock(page, { file: "" });
+  await clickUntil(page, '[data-act="resume"]', "window.fgm.getRun().status !== 'stopped'", 2, 4000);
+  check("充值以后点「继续处理」：从没做完的接着做，因这个原因失败的 N06 也重做，2 篇都已完成", (await waitRun(page, "r.status === 'finished'", 30000)) && (await RUN(page)).done === 2 && (await RUN(page)).failed === 0, "done " + (await RUN(page)).done + " failed " + (await RUN(page)).failed);
+
+  /* ---- J6. 其余模拟场景各触发一次：超时、拒答、空、格式读不出来、缺项、页码超出、繁体中文、编造摘录、清单外文献、只 1 条能核实、汇总时改写、限流一次后正常 ---- */
+  await resetToStep2(page);
+  await setMock(page, { file: "N06:timeout,N26:refuse,N27:empty,N28:invalid-format,N29:invalid-missing,N30:invalid-page,N31:invalid-language,N32:invalid-fabricated,N33:invalid-ref,N34:one-verified,A9:summary-bad,A3:rate_limit", delay: "0" });
+  await upload(page, samples, ["N06", "N26", "N27", "N28", "N29", "N30", "N31", "N32", "N33", "N34", "A9", "A3"]);
+  await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+  const w6 = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 150000);
+  const r6 = w6.r;
+  await page.wait(400);
+  const k6 = code => { const i = itemOf(r6, code); return i ? (i.proc + ":" + (i.fail ? i.fail.kind + "/" + i.fail.title + "/" + i.fail.message : "v" + i.verifiedCount + "/" + (r6.cards[i.id] ? r6.cards[i.id].tooFewEvidence : "-"))) : "?"; };
+  check("超时（mockTimeout 1 秒）：按 180 秒超时处理，自动重新请求 3 次仍不行按失败「模型响应太慢」，说明「超过 180 秒没有返回，按超时处理。自动重新请求 3 次（间隔 10、30、60 秒）仍不行。」", itemOf(r6, "N06").fail.kind === "timeout" && itemOf(r6, "N06").requestAttempts === 4 && itemOf(r6, "N06").fail.message === "超过 180 秒没有返回，按超时处理。自动重新请求 3 次（间隔 10、30、60 秒）仍不行。", k6("N06"));
+  check("拒答、返回空、格式读不出来、缺项、页码超出、清单外的文献：都归「模型返回的内容不合格」，说明里写明原因，各发 4 次", ["N26", "N27", "N28", "N29", "N30", "N33"].every(c => itemOf(r6, c).proc === "fail" && itemOf(r6, c).fail.kind === "invalid" && itemOf(r6, c).fail.title === "模型返回的内容不合格" && itemOf(r6, c).requestAttempts === 4) && has(itemOf(r6, "N26").fail.message, "模型拒答") && has(itemOf(r6, "N27").fail.message, "返回空的内容") && has(itemOf(r6, "N28").fail.message, "格式读不出来") && has(itemOf(r6, "N29").fail.message, "缺了必填的项") && has(itemOf(r6, "N30").fail.message, "页码超出这篇文献的页数") && has(itemOf(r6, "N33").fail.message, "引用了本次清单里没有的文献"), ["N26", "N27", "N28", "N29", "N30", "N33"].map(k6).join(" | "));
+  check("该用中文却不是简体中文（繁体）：不合格，原因「该用中文的地方不是简体中文」", itemOf(r6, "N31").fail.kind === "invalid" && has(itemOf(r6, "N31").fail.message, "该用中文的地方不是简体中文"), k6("N31"));
+  const dom32 = await page.eval("(function(){ var cs = Array.from(document.querySelectorAll('#step3 .card')); var c = cs.find(function(x){ return /^N32[^0-9]/.test((x.querySelector('.nm') || {}).textContent || ''); }); return c ? [c.querySelectorAll('.vf.n').length, c.querySelectorAll('.vf.y').length, c.textContent.indexOf('能用的证据太少') >= 0, c.textContent.indexOf('已自动重新请求一次') >= 0].join(',') : 'no card'; })()");
+  check("编造的摘录（P10 查不出）：卡片出来但 5 条都「未核实」，自动重新请求一次仍不到 3 条，卡片上写「能用的证据太少」", itemOf(r6, "N32").proc === "done" && r6.cards[itemOf(r6, "N32").id].verifiedCount === 0 && r6.cards[itemOf(r6, "N32").id].tooFewEvidence === true && dom32 === "5,0,true,true", k6("N32") + " | 卡片上 [未核实, 已核实, 太少, 重新请求过] = " + dom32);
+  check("只返回 1 条能核实的（ER48）：卡片 1 条「已核实」、4 条「未核实」，写「能用的证据太少」", itemOf(r6, "N34").proc === "done" && r6.cards[itemOf(r6, "N34").id].verifiedCount === 1 && r6.cards[itemOf(r6, "N34").id].tooFewEvidence === true, k6("N34"));
+  check("分段汇总的结果不合格（ER47）：说明「分段汇总的结果不合格：汇总时引用了不存在的摘录」", itemOf(r6, "A9").fail.kind === "invalid" && has(itemOf(r6, "A9").fail.message, "分段汇总的结果不合格：汇总时引用了不存在的摘录"), k6("A9"));
+  check("限流一次后正常：第一回 429 以后自动等待、降并发，重新请求就正常出卡片（摘录都核实）", itemOf(r6, "A3").proc === "done" && itemOf(r6, "A3").requestAttempts >= 2 && !itemOf(r6, "A3").fail && r6.cards[itemOf(r6, "A3").id].verifiedCount >= 3 && w6.seen.some(t => has(t, "厂商限制了调用次数，正在自动等待")), k6("A3") + " | " + w6.seen.filter(t => has(t, "厂商限制")).join(" || "));
+  check("这 12 篇：3 篇出卡片（编造摘录的、只 1 条能核实的、限流后正常的），9 篇失败；「下一步」不可点", r6.done === 3 && r6.failed === 9 && (await st(page)).foot[2] === false, "done " + r6.done + " failed " + r6.failed);
+  await page.shot("39-step3-scenarios.png");
+  const clips6 = await page.clips("40-step3-scenarios", 1400);
+  check("场景批量的长页面截图 " + clips6.names.length + " 段（要自己看）", true, "页面高 " + clips6.full);
+
+  /* ---- 第 4 至 7 屏还是占位；页面文字里没有「开发步」；来回走 ---- */
   const phAll = await page.eval("(async function(){ var m = await import('/app/ui/placeholder.js'); return [4,5,6,7].map(function(n){ return m.renderPlaceholder({ S: { started: true, files: [] } }, n); }); })()");
   check("第 4 至 7 屏的占位文字：都写「这一步还没有做」，没有「开发步」这类字", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
   const srcScan = devWordsInSources();
-  check("frame.js、placeholder.js 去掉注释以后没有「开发步」；「下一步」旁边第 3 至 7 步的 5 条话都以「还差」开头", srcScan.bad.length === 0 && srcScan.hints.length === 5 && srcScan.hints.every(h => /^还差/.test(h)), JSON.stringify(srcScan));
-  check("第 4 至 7 步在步骤条上还不能点", await page.eval("document.querySelector('#stepper li[data-n=\"4\"]').classList.contains('done') === false && document.querySelector('#stepper li[data-n=\"4\"]').classList.contains('cur') === false"));
-  await page.shot("25-step3-placeholder.png");
-  await page.click('#stepper li[data-n="2"]');
+  check("frame.js、placeholder.js 去掉注释以后没有「开发步」；「下一步」旁边第 4 至 7 步的 4 条话都以「还差」开头（第 3 步的话由处理流程给）", srcScan.bad.length === 0 && srcScan.hints.length === 4 && srcScan.hints.every(h => /^还差/.test(h)), JSON.stringify(srcScan));
+  check("第 5 至 7 步在步骤条上还不能点", await page.eval("document.querySelector('#stepper li[data-n=\"5\"]').classList.contains('done') === false && document.querySelector('#stepper li[data-n=\"7\"]').classList.contains('cur') === false"));
+  await clickUntil(page, '#stepper li[data-n="2"]', "window.fgm.getState().step === 2", 2, 3000);
   check("能从第 3 屏回到第 2 屏；页脚变成「回到处理」", (await st(page)).step === 2 && (await text(page, "#btnNext")) === "回到处理");
-  await page.click("#btnNext");
+  await clickUntil(page, "#btnNext", "window.fgm.getState().step === 3", 2, 3000);
   check("「回到处理」回到第 3 屏", (await st(page)).step === 3);
   const sweep = await sweepAll(page, check);
   check("每一屏的按钮、输入框都真实点过一遍，没反应的有 " + sweep.dead.length + " 个", sweep.dead.length === 0, sweep.dead.join("；") || ("共点了 " + sweep.n + " 个"));
@@ -510,6 +822,8 @@ async function sweepAll(page, check) {
      「模拟存储空间不够」去掉（勾着的话后面的动作都存不进去） */
   const cleanup = async step => {
     await page.eval("(function(){ document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})); document.getElementById('drawer').classList.remove('on'); if (document.getElementById('reader').classList.contains('open')) document.getElementById('readerClose').click(); if (window.fgm.getState().step !== " + step + ") document.querySelector('#stepper li[data-n=\"" + step + "\"]').click(); return 1; })()");
+    /* 原文栏真的收起了再往下（它展开、收起有 0.2 秒的过渡） */
+    await page.waitFor("window.fgm.getState().readerOpen === false", 3000, 100);
     for (let i = 0; i < 70; i++) {
       const n = await page.eval("(function(){ var m = document.getElementById('mockStorage'); if (m.checked) { m.click(); return 1; } var c = document.querySelector('#step2 input[data-bind=\"chk\"]:not(:checked)'); if (!c) return 0; c.click(); return 1; })()");
       if (!n) break;

@@ -47,13 +47,15 @@ export function renderUpload(ctx) {
     if (part.length) h += '<p class="small">另有 ' + part.length + " 篇只有部分页读不出文字：" + part.map(f => esc(f.name.replace(/\.pdf$/i, "")) + " 有 " + f.ocrPageCount + " 页需识别").join("、") + "。这几页也要识别。</p>";
     h += '<div class="box"><b>预计费用和预计用时</b><div class="kpis"><div><b>暂时估不出来</b>预计费用（算到候选选题出来为止）</div><div><b>暂时估不出来</b>预计用时</div></div><p class="small muted">厂商和单价表还没有定，现在估不出来；算出来以后显示成一个范围。分析结束后仍会显示实际用量和费用。</p></div>';
     if (usableList.length < 20) h += '<p class="small muted">文献少于 20 篇，缺口和选题的依据可能偏少。</p>';
-    /* 「开始分析」什么时候不可点（04 的 P31、ER42） */
+    /* 「开始分析」什么时候不可点（04 的 P31、ER42）；处理停着的时候点它等于「继续处理」（改过 Key 或模型时同样先确认） */
     let hint = "", ok = false;
     const key = (ctx.settings.key || "").trim();
+    const stopped = !!(ctx.process && S.started && ctx.process.pipeline.run.status === "stopped");
     if (checking) hint = "还在检查 " + checking + " 个文件";
     else if (!key) hint = "先回到设置那一步填好 Key";
     else if (!S.tested) hint = "先回到设置那一步，点「测试连接」";
     else if (usableList.length < 2) hint = "至少要有 2 篇有全文的文献才能找缺口";
+    else if (stopped) { hint = "处理停着。点了就从没做完的那一篇接着做；也可以回「处理」点「继续处理」"; ok = true; }
     else if (usableList.length < 5) { hint = "文献很少，很可能找不到有 2 篇支撑的缺口，可以继续"; ok = true; }
     else { hint = "点了就开始处理勾选的文献。"; ok = true; }
     h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div></div>";
@@ -74,15 +76,13 @@ export function initUpload(ctx) {
   });
   frame.act("see", ds => { $("drawer").classList.remove("on"); ctx.reader.open({ fileId: ds.id, page: 1 }); });
   frame.bind("chk", (ds, el) => { const f = ctx.fileById(ds.id); if (!f) return; f.checked = el.checked; ctx.changed(); frame.renderStep(2); });
+  /* 「开始分析」：交给第 3 步的处理流程（开始、或者停着时继续、或者处理新增），清单里勾选的文献由它接进 pipeline */
   frame.act("start", () => {
     if (S.readOnly) { frame.toast(READONLY_MSG, "err"); return; }
     const usableList = S.files.filter(usable);
     if (usableList.length < 2 || !(ctx.settings.key || "").trim() || !S.tested) return;
-    S.usedVendor = ctx.settings.vendor; S.usedModel = ctx.settings.model;
-    S.started = true; S.stopped = false; S.finished = false;
-    S.maxStep = Math.max(S.maxStep, 3);
-    ctx.changed();
-    frame.go(3);
+    if (ctx.process) ctx.process.startFromUpload();
+    else { S.started = true; S.maxStep = Math.max(S.maxStep, 3); ctx.changed(); frame.go(3); }
   });
 
   /* 选择文件、拖放 */

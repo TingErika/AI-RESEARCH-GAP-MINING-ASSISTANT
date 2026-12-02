@@ -1,5 +1,6 @@
 /* 样式照 05-原型/index.html 搬过来（去掉原型演示条和自检的样式）。
-   新加的：#mockBar（测试条）、.page-canvas 和 .hl（原文栏画出来的页面和标亮）、#topMsg.amber */
+   新加的：#mockBar（测试条）、.page-canvas 和 .hl（原文栏画出来的页面和标亮）、#topMsg.amber；
+   第 3 步（v0.2）：.card 要点卡片、.vf 核实状态、.ex 摘录、.tr 翻译、.help-steps「还没有 Key？」的三步 */
 :root{
   --blue:#2563eb; --blue-d:#1d4ed8; --ink:#1f2937; --mute:#6b7280; --line:#e5e7eb; --bg:#f7f8fa;
   --amber:#b45309; --amber-bg:#fffbeb; --red:#b91c1c; --red-bg:#fef2f2; --green:#15803d; --green-bg:#f0fdf4;
@@ -144,3 +145,32 @@ button.tiny,button.small{white-space:nowrap}
 .toast.warn{background:#b45309}
 .toast.ok{background:var(--green)}
 .toast button{border-color:rgba(255,255,255,.6);background:transparent;color:#fff;padding:2px 10px}
+
+/* 第 3 步「处理」：要点卡片（照原型）、核实状态标签、摘录、翻译；失败、等待的篇也是一张卡 */
+.vf{font-size:12px;padding:0 6px;border-radius:4px;white-space:nowrap}
+.vf.y{background:var(--green-bg);color:var(--green)}
+.vf.n{background:var(--red-bg);color:var(--red)}
+.card{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0;background:#fff}
+.card.fail{border-color:#fecaca}
+.card.pending{background:#fafafa}
+.card .hd{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.card .nm{font-weight:600}
+.card-title{margin-bottom:2px}
+.it{padding:6px 0;border-top:1px dashed var(--line)}
+.it b{color:#374151}
+.it .ex{display:block;color:#374151;background:#f9fafb;border-left:3px solid #cbd5e1;padding:3px 8px;margin:3px 0}
+.it .ex.unv{border-left-color:var(--red);background:var(--red-bg)}
+.it .ex.miss{color:var(--mute);background:#f3f4f6;border-left-color:#e5e7eb}
+.it .meta{font-size:12px;color:var(--mute);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tr{display:block;color:var(--mute);font-size:13px;background:#fff;padding:2px 8px;margin:3px 0;border-left:3px dotted #ddd6fe}
+.tr.err{color:var(--amber);border-left-color:#fde68a}
+.card .box{margin:6px 0}
+.card .box.small{padding:8px 12px;font-size:13px}
+.verify-note{margin:0 0 6px}
+#runCtrl{margin:6px 0}
+#ocrLine{margin:4px 0}
+ol.help-steps{margin:6px 0 8px;padding-left:22px}
+ol.help-steps li{margin:4px 0}
+/* 测试条上的输入框 */
+#mockBar input[type=text],#mockBar input[type=number]{font-size:13px;padding:2px 6px;border:1px solid #99f6e4;border-radius:4px}
+#mockNote{flex-basis:100%}

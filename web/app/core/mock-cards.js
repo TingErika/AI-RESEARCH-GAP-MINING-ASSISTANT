@@ -27,7 +27,8 @@
      bad_key           Key 无效（HTTP 401，不重新请求）
      no_balance        Key 余额不足（HTTP 402，不重新请求）
      one-verified      只返回 1 条能核实的摘录（另 4 条是编造的），重新请求还是这样（ER48）
-     summary-bad       分段汇总时改写了一条摘录（ER47）；只对汇总请求起作用，其它请求正常 */
+     summary-bad       分段汇总时改写了一条摘录（ER47）；只对汇总请求起作用，其它请求正常
+   v0.2（第二段）：rate_limit、invalid-fabricated、one-verified 在汇总那一次按汇总的规矩返回（以前会变成整张「文中未找到」）。 */
 
 import { OUTCOME, ModelError } from "./model.js";
 import { unmarkPages } from "./card-prompt.js";
@@ -115,13 +116,23 @@ function applyScenario(scenario, request, phase, state) {
   const pageCount = request.meta?.pageCount ?? null;
   const honest = JSON.stringify({ items: honestItems(pages) });
   const fail = (kind, info) => { throw new ModelError(kind, info); };
+  /* 这一次请求正常时该返回什么：汇总按汇总的规矩（只从输入的摘录里挑）、翻译按句数、其余按请求里的页文字 */
+  const normal = () => {
+    if (phase === "summary") return JSON.stringify({ items: summaryItems(parseSummaryInput(request.messages?.[1]?.content)) });
+    if (phase === "translate") {
+      let n = 0;
+      try { n = JSON.parse(request.messages?.[1]?.content).length; } catch { n = 0; }
+      return JSON.stringify({ translations: Array.from({ length: n }, (_, i) => "（模拟翻译）这是第 " + (i + 1) + " 句英文摘录的中文翻译。") });
+    }
+    return honest;
+  };
   switch (scenario) {
     case SCENARIOS.TIMEOUT: return new Promise(() => {});
     case SCENARIOS.ERROR: fail(OUTCOME.ERROR, { status: 500, message: "模拟接口报错（HTTP 500）" });
     case SCENARIOS.NETWORK: fail(OUTCOME.ERROR, { network: true, message: "网络断开（模拟）" });
     case SCENARIOS.RATE_LIMIT:
       if (!state.rateLimited.has(key)) { state.rateLimited.add(key); fail(OUTCOME.RATE_LIMIT, { status: 429, message: "厂商限制了调用次数（HTTP 429，模拟）" }); }
-      return { content: honest, outcome: OUTCOME.OK };
+      return { content: normal(), outcome: OUTCOME.OK };
     case SCENARIOS.QUOTA: fail(OUTCOME.RATE_LIMIT, { status: 429, message: "调用次数超限（HTTP 429，模拟）" });
     case SCENARIOS.BAD_KEY: fail(OUTCOME.BAD_KEY, { status: 401, retryable: false, message: "Key 无效（模拟，HTTP 401）" });
     case SCENARIOS.NO_BALANCE: fail(OUTCOME.NO_BALANCE, { status: 402, retryable: false, message: "Key 余额不足（模拟，HTTP 402）" });
@@ -143,26 +154,21 @@ function applyScenario(scenario, request, phase, state) {
     const items = honestItems(pages).map((it, i) => ({ ...it, text: TRAD_TEXT[i] }));
     return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
   }
+  /* 编造的摘录、只 1 条能核实：只改各段的卡片；汇总那一次按汇总的规矩从各段的摘录里挑（v0.2 改：以前汇总时会变成整张「文中未找到」） */
   if (scenario === SCENARIOS.INVALID_FABRICATED || scenario === SCENARIOS.ONE_VERIFIED) {
+    if (phase === "summary") return { content: normal(), outcome: OUTCOME.OK };
     const items = honestItems(pages).map((it, i) => {
       if (it.page == null || (scenario === SCENARIOS.ONE_VERIFIED && i === 0)) return it;
       return { ...it, quote: "这句话在原文里并不存在（模拟编造的摘录 " + (i + 1) + "）。" };
     });
     return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
   }
-  if (phase === "summary") {
+  if (phase === "summary" && scenario === SCENARIOS.SUMMARY_BAD) {
     let items = summaryItems(parseSummaryInput(request.messages?.[1]?.content));
-    if (scenario === SCENARIOS.SUMMARY_BAD && items.some(it => it.page != null)) {
-      items = items.map((it, i) => (i === 0 && it.page != null ? { ...it, quote: it.quote + "（汇总时被改写了）" } : it));
-    }
+    if (items.some(it => it.page != null)) items = items.map((it, i) => (i === 0 && it.page != null ? { ...it, quote: it.quote + "（汇总时被改写了）" } : it));
     return { content: JSON.stringify({ items }), outcome: OUTCOME.OK };
   }
-  if (phase === "translate") {
-    let n = 0;
-    try { n = JSON.parse(request.messages?.[1]?.content).length; } catch { n = 0; }
-    return { content: JSON.stringify({ translations: Array.from({ length: n }, (_, i) => "（模拟翻译）这是第 " + (i + 1) + " 句英文摘录的中文翻译。") }), outcome: OUTCOME.OK };
-  }
-  return { content: honest, outcome: OUTCOME.OK };
+  return { content: normal(), outcome: OUTCOME.OK };
 }
 
 function resolveScenario(config, request) {

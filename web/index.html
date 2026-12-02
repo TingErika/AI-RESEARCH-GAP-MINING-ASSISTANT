@@ -18,14 +18,41 @@
       <option value="">正常</option>
       <option value="chat">文字模型不能用</option>
       <option value="vision">看图模型不能用</option>
+      <option value="bad_key">Key 无效</option>
+      <option value="no_balance">余额不足</option>
       <option value="error">接口报错</option>
       <option value="rate_limit">调用次数超限</option>
       <option value="timeout">超时</option>
       <option value="net">网络断开</option>
     </select>
   </label>
+  <label>处理时的场景（全局）
+    <select id="mockScenario">
+      <option value="">正常</option>
+      <option value="timeout">超时</option>
+      <option value="error">接口报错</option>
+      <option value="network">网络断开</option>
+      <option value="rate_limit">限流一次后正常</option>
+      <option value="quota">调用次数超限</option>
+      <option value="refuse">拒答</option>
+      <option value="empty">返回空的内容</option>
+      <option value="invalid-format">格式读不出来</option>
+      <option value="invalid-missing">缺了必填的项</option>
+      <option value="invalid-page">页码超出页数</option>
+      <option value="invalid-language">概括是繁体中文</option>
+      <option value="invalid-fabricated">摘录是编造的</option>
+      <option value="invalid-ref">引用清单外的文献</option>
+      <option value="bad_key">Key 无效</option>
+      <option value="no_balance">Key 余额不足</option>
+      <option value="one-verified">只 1 条能核实</option>
+      <option value="summary-bad">汇总时改写摘录</option>
+    </select>
+  </label>
+  <label>按篇设置 <input type="text" id="mockFile" placeholder="N17:timeout,W05:refuse" size="24" spellcheck="false"></label>
+  <label>每次请求延迟 <input type="number" id="mockDelay" min="0" step="100" placeholder="毫秒" size="6"></label>
   <label><input type="checkbox" id="mockStorage"> 模拟存储空间不够</label>
   <button type="button" id="mockReset">清空并重来</button>
+  <span id="mockNote" class="small"></span>
 </div>
 
 <div id="app">

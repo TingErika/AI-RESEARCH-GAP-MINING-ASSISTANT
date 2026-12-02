@@ -69,7 +69,8 @@ export function createFrame(ctx) {
       switch (S.step) {
         case 1: return [true, "下一步", !!S.tested, S.tested ? "" : "还差：测试连接还没成功"];
         case 2: return [S.started, "回到处理", S.started, S.started ? "处理这一步还没有做" : "点「开始分析」进入处理"];
-        case 3: return [true, "下一步", false, "还差：勾选的文献还没有处理"];
+        /* 第 3 步：什么时候可以点「下一步」由处理流程定（4.4 的出口），见 process-screen.js */
+        case 3: return ctx.process ? ctx.process.footState() : [true, "下一步", false, "还差：勾选的文献还没有处理"];
         case 4: return [true, "下一步", false, "还差：还没有确认纳入分析的文献"];
         case 5: return [true, "下一步", false, "还差：候选选题还没有出来"];
         case 6: return [true, "下一步", false, "还差：还没有选定选题"];
@@ -83,11 +84,13 @@ export function createFrame(ctx) {
       $("btnNext").disabled = !f[2];
       $("nextHint").textContent = f[3];
     },
-    /* 顶部提示条：只能看的窗口、存储空间不够、浏览器存储打不开 */
+    /* 顶部提示条：只能看的窗口、存储空间不够、浏览器存储打不开、处理时的说明（限流、网络断开、自动停止的原因，04 的 ER10、ER11） */
     renderTop() {
       if (S.readOnly) { frame.topMsg("<b>" + esc(READONLY_MSG) + "。</b> <span class=\"small\">这个窗口只能看，不能改任何东西。</span>", "amber"); return; }
       if (S.storageFull) { frame.topMsg("<b>" + esc(STORAGE_FULL_MSG) + "。</b> <span class=\"small\">已经保存的结果都还在。</span>"); return; }
       if (ctx.storageProblem) { frame.topMsg("<b>" + esc(ctx.storageProblem) + "</b>", "amber"); return; }
+      const run = ctx.process ? ctx.process.topMessage() : null;
+      if (run) { frame.topMsg(run.html, run.cls); return; }
       frame.topMsg("");
     },
     renderBrowserNote() {

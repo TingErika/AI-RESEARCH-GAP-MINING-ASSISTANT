@@ -25,9 +25,10 @@ test("说明文字里的 04 原句：ER10 限流、ER12 超时和间隔、ER04 �
   assert.equal(failureInfo(FAIL_KINDS.PASSWORD).message, "这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。");
   assert.match(failureInfo(FAIL_KINDS.BAD_KEY).message, /^Key 无效。/);
   assert.equal(failureInfo(FAIL_KINDS.BAD_KEY).advice, "改 Key 后再试。");
-  assert.match(failureInfo(FAIL_KINDS.BAD_KEY).message, /停止处理.*继续处理|停止处理.*重试/, "处理中不能改 Key：先停止再改");
-  assert.match(failureInfo(FAIL_KINDS.NO_BALANCE).message, /余额不足/);
-  assert.match(failureInfo(FAIL_KINDS.NO_BALANCE).advice, /充值.*重试/);
+  /* v0.2：出现第一篇 Key 无效就整批自动停下，说明里写明已自动停止、改好以后点「继续处理」（主会话 2026-12-01 代定） */
+  assert.match(failureInfo(FAIL_KINDS.BAD_KEY).message, /处理已自动停止.*继续处理/, "整批自动停下：说明里写明已自动停止、改好以后继续");
+  assert.match(failureInfo(FAIL_KINDS.NO_BALANCE).message, /余额不足.*处理已自动停止/);
+  assert.match(failureInfo(FAIL_KINDS.NO_BALANCE).advice, /充值.*继续处理/);
   assert.match(failureInfo(FAIL_KINDS.STORAGE_FULL).message, /^浏览器存储空间不够，已停止保存新的结果/);
   assert.match(failureInfo(FAIL_KINDS.STORAGE_FULL).advice, /先导出已有的结果，清理空间后重试/);
   assert.match(failureInfo(FAIL_KINDS.NETWORK).message, /网络断开/);

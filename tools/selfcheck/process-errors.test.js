@@ -1,12 +1,14 @@
 /* 自测：process.js 第二部分（自动重新请求、限流降并发、证据太少、翻译、长文献分段、各种失败；04 的 TB108、TB109、TB110、TB118、TB120、P8、P10、P38、P39、P48、ER12、ER13、ER47、ER48） */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPipeline, storeAdapter, PROC, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER } from "../../web/app/core/process.js";
+import { createPipeline, storeAdapter, PROC, RUN_STATUS, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER, OCR_WAIT_REASON } from "../../web/app/core/process.js";
 import { createMockCardModel, SCENARIOS } from "../../web/app/core/mock-cards.js";
 import { createFakeClock, createFakeIdb, createFakeLocalStorage, flush } from "./helpers.js";
 import { READ_STATUS } from "../../web/app/core/pdf-text.js";
 import { createStore } from "../../web/app/core/store.js";
 import { MIN_VERIFIED, TOO_FEW_EVIDENCE } from "../../web/app/core/verify.js";
+
+const AUTO_KINDS = new Set(["bad_key", "no_balance"]);
 
 const zh = n => Array.from({ length: 6 }, (_, i) => `这是第 ${n} 页的第 ${i + 1} 句话，讲的是人工智能对就业的影响。`).join("");
 const en = n => Array.from({ length: 4 }, (_, i) => `Sentence ${i + 1} on page ${n} discusses how AI exposure changes employment in routine occupations. `).join("");
@@ -219,9 +221,10 @@ test("分段汇总的结果不合格（ER47）：按 ER13 的办法重新请求�
   assert.equal(p.canSkip("L"), false, "还没重试过");
 });
 
-test("Key 无效、余额不足（ER08、ER09）：不重新请求，一次就按失败处理，说明和处理办法各不相同", async () => {
+test("Key 无效、余额不足（ER08、ER09）：不重新请求，一次就按失败处理，说明和处理办法各不相同；第一篇失败就整批自动停下（v0.2）", async () => {
   const docs = [mkDoc("a", 2), mkDoc("b", 2)];
-  const { p, clock, model } = setup({ docs, byName: { a: "bad_key", b: "no_balance" } });
+  const byName = { a: "bad_key", b: "no_balance" };
+  const { p, clock, model } = setup({ docs, byName });
   p.enqueue(docs.map(entry)); p.start();
   await finishAll(p, clock);
   assert.equal(p.item("a").fail.kind, "bad_key");
@@ -230,14 +233,30 @@ test("Key 无效、余额不足（ER08、ER09）：不重新请求，一次就�
   assert.equal(p.item("a").attempts, 1);
   assert.equal(p.item("b").fail.kind, "no_balance");
   assert.equal(p.item("b").fail.title, "Key 余额不足");
-  assert.match(p.item("b").fail.advice, /充值/);
-  assert.equal(model.calls.length, 2, "各只发了一次");
+  assert.match(p.item("b").fail.advice, /充值.*继续处理/);
+  assert.equal(model.calls.length, 2, "各只发了一次（两篇同时在处理，第二篇是发出去的，照常返回）");
   assert.equal(types(p, "runner:retry").length, 0);
   assert.equal(p.canSkip("a"), true);
   assert.equal(p.canSkip("b"), true);
+  /* 整批自动停下：状态「已停止」，记下原因（第一篇失败的类别），不再发新的请求 */
+  assert.equal(p.run.status, RUN_STATUS.STOPPED);
+  assert.ok(p.run.autoStop && AUTO_KINDS.has(p.run.autoStop.kind), "记下了自动停止的原因：" + JSON.stringify(p.run.autoStop));
+  assert.equal(p.progress().stopReason.kind, p.run.autoStop.kind);
+  assert.equal(p.progress().canEditSettings, true, "停下以后可以改 Key");
+  assert.equal(types(p, "auto-stop").length, 1, "只记一次自动停止");
+  /* 改好以后继续：因这个原因失败的篇接着做 */
+  byName.a = "ok"; byName.b = "ok";
+  const r = p.resume();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  await finishAll(p, clock);
+  assert.equal(p.run.status, RUN_STATUS.FINISHED);
+  assert.equal(p.item("a").proc, PROC.DONE);
+  assert.equal(p.item("b").proc, PROC.DONE);
+  assert.equal(p.run.autoStop, null);
+  assert.ok(model.calls.length > 2, "继续以后又发了请求");
 });
 
-test("文件损坏、带密码、需识别、没有文字、找不到文字：各按类别失败，说明用 ER04 的原句；带识别接口时需识别的先识别再整理，摘录标「已核实（识别文字）」", async () => {
+test("文件损坏、带密码、没有文字、找不到文字：各按类别失败，说明用 ER04 的原句；需识别的篇按「等待」加原因显示、不算失败（v0.2）；带识别接口时需识别的先识别再整理，摘录标「已核实（识别文字）」", async () => {
   const docs = [
     { id: "bk", name: "bk.pdf", pageCount: 0, status: READ_STATUS.BROKEN, pages: [] },
     { id: "pw", name: "pw.pdf", pageCount: 0, status: READ_STATUS.LOCKED, pages: [] },
@@ -257,13 +276,28 @@ test("文件损坏、带密码、需识别、没有文字、找不到文字：�
   assert.equal(k("bk").message, "文件不完整，或者不是有效的 PDF，打不开，做不了要点卡片。");
   assert.equal(k("pw").kind, "password");
   assert.equal(k("pw").message, "这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。");
-  assert.equal(k("ocr").kind, "need_ocr");
-  assert.match(k("ocr").message, /要先识别成文字/);
+  /* v0.2：需识别的篇不按失败处理（主会话 2026-12-01 代定）：处理状态「等待」加一句原因，不算失败，也不挡着这一步结束 */
+  const ocrIt = p.item("ocr");
+  assert.equal(ocrIt.proc, PROC.WAIT, "需识别的篇是「等待」，不是失败");
+  assert.equal(ocrIt.fail, null);
+  assert.equal(ocrIt.waitReason, OCR_WAIT_REASON);
+  assert.equal(ocrIt.waitReason, "需要识别，识别功能做好以后再处理");
+  assert.equal(ocrIt.needsOcr, true);
+  assert.equal(ocrIt.attempts, 0, "没有派给它");
   assert.equal(k("nt").kind, "no_text");
   assert.equal(k("gone").kind, "no_doc");
   assert.equal(model.calls.length, 0, "这几种都不发给模型");
   assert.ok(["bk", "pw"].every(id => !p.canSkip(id)), "损坏、带密码的按 ER04 先重试一次");
-  assert.ok(["ocr", "nt", "gone"].every(id => p.canSkip(id)), "重试也没用的可以直接不带它继续");
+  assert.ok(["nt", "gone"].every(id => p.canSkip(id)), "重试也没用的可以直接不带它继续");
+  assert.equal(p.canSkip("ocr"), false, "需识别的篇不是失败，没有「不带它继续」");
+  const g = p.progress();
+  assert.equal(g.failed, 4, "失败的是损坏、密码、没有文字、找不到文字四篇");
+  assert.equal(g.ocrWaiting, 1);
+  assert.equal(g.remaining, 0, "等识别的不算剩余");
+  assert.equal(p.run.status, RUN_STATUS.FINISHED, "需识别的篇不挡着这一步结束");
+  assert.equal(g.canGoNext, false, "还有没重试过的失败篇，不能进下一步");
+  /* 挡着出口的是损坏、带密码两篇（要先重试一次）；没有文字、找不到文字重试也没用，可以直接不带它继续 */
+  assert.match(g.nextHint, /还差：2 篇失败/);
   /* 有识别接口：识别中 → 识别 → 整理 → 已核实（识别文字） */
   const clock2 = createFakeClock();
   const model2 = createMockCardModel({ sleep: clock2.sleep, now: clock2.now });
@@ -295,4 +329,85 @@ test("存储空间不够（ER26）：卡片存不下来时这一篇按失败处�
   assert.equal(p.item("a").fail.kind, "storage_full");
   assert.match(p.item("a").fail.message, /^浏览器存储空间不够，已停止保存新的结果/);
   assert.equal(REMINDER, "处理期间不要关闭页面、不要让电脑休眠");
+});
+
+test("v0.2：只有需识别的篇时这一步直接结束、可以进下一步；取消勾选的篇不再派给它、已出的卡片留着、重新勾选接着排队（P32）", async () => {
+  const ocrDoc = { id: "o1", name: "o1.pdf", pageCount: 3, status: READ_STATUS.NEED_OCR, ocrPages: [1, 2, 3], pages: [] };
+  const docs = [ocrDoc, mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2)];
+  const { p, clock, model } = setup({ docs, concurrency: 1 });
+  p.enqueue([entry(ocrDoc)]); p.start();
+  await finishAll(p, clock);
+  assert.equal(p.run.status, RUN_STATUS.FINISHED, "只有需识别的篇也算处理结束");
+  assert.equal(p.progress().canGoNext, true);
+  assert.equal(model.calls.length, 0);
+  /* 处理中取消勾选 b：b 不再派给它；a、c 照常 */
+  const p2 = createPipeline({ model, getDoc: async id => docs.find(d => d.id === id) || null, clock, concurrency: 1 });
+  p2.enqueue(docs.map(entry)); p2.start();
+  p2.exclude("b", true);
+  await finishAll(p2, clock);
+  assert.equal(p2.item("a").proc, PROC.DONE);
+  assert.equal(p2.item("b").proc, PROC.WAIT, "取消勾选的没有做");
+  assert.equal(p2.item("c").proc, PROC.DONE);
+  assert.equal(p2.progress().excluded, 1);
+  assert.equal(p2.progress().total, 3, "取消勾选的不计入总数");
+  assert.equal(p2.run.status, RUN_STATUS.FINISHED);
+  /* 重新勾选：处理已经结束，算「新增」，点了「处理新增的 N 篇」才做 */
+  p2.exclude("b", false);
+  assert.equal(p2.item("b").proc, PROC.NEW);
+  assert.equal(p2.pendingNew(), 1);
+  p2.processNew();
+  await finishAll(p2, clock);
+  assert.equal(p2.item("b").proc, PROC.DONE);
+  assert.equal(p2.progress().total, 4);
+  /* 取消勾选一篇已出卡片的：卡片还在 */
+  p2.exclude("a", true);
+  assert.ok(p2.card("a"), "已出的卡片留着");
+});
+
+test("v0.2 出口（4.4）：都处理完，或只剩重试后仍失败的篇目（重试也没用的那几种）时可以进下一步；「下一步」旁边的话", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2), mkDoc("d", 2)];
+  const byName = { a: "error", b: "refuse" };
+  const { p, clock } = setup({ docs, byName, concurrency: 3, retryDelaysMs: [1, 1, 1] });
+  p.enqueue(docs.slice(0, 3).map(entry));
+  assert.equal(p.canGoNext(), false);
+  assert.equal(p.nextHint(), "还差：回到「上传」点「开始分析」");
+  p.start();
+  await finishAll(p, clock);
+  assert.equal(p.run.status, RUN_STATUS.FINISHED);
+  assert.equal(p.progress().failed, 2);
+  assert.equal(p.canGoNext(), false, "两篇失败都还没重试过");
+  assert.match(p.nextHint(), /^还差：2 篇失败了/);
+  /* 重试 a 一次仍失败：a 可以不带它继续（出口条件对 a 成立），b 还没重试 */
+  p.retry("a");
+  await finishAll(p, clock);
+  assert.equal(p.item("a").proc, PROC.FAIL);
+  assert.equal(p.canSkip("a"), true);
+  assert.equal(p.canGoNext(), false, "b 还没重试过");
+  byName.b = "ok";
+  p.retry("b");
+  await finishAll(p, clock);
+  assert.equal(p.item("b").proc, PROC.DONE);
+  assert.equal(p.canGoNext(), true, "只剩重试后仍失败的 a");
+  assert.match(p.nextHint(), /勾选的文献都处理完了/);
+  /* 处理结束后追加的篇没点「处理新增」时不能进下一步 */
+  p.enqueue([entry(docs[3])]);
+  assert.equal(p.canGoNext(), false);
+  assert.match(p.nextHint(), /1 篇新增的文献没有处理/);
+  p.processNew();
+  await finishAll(p, clock);
+  assert.equal(p.canGoNext(), true);
+  /* 处理中、停止中的话 */
+  const model3 = createMockCardModel({ sleep: clock.sleep, now: clock.now });
+  const p3 = createPipeline({ model: model3, getDoc: async id => docs.find(d => d.id === id) || null, clock, concurrency: 1 });
+  p3.enqueue(docs.map(entry)); p3.start();
+  assert.match(p3.nextHint(), /^还差：还有 4 篇在处理/);
+  /* 马上停止：第一篇的请求还没发出去，停下以后不再发；等着继续 */
+  p3.stop();
+  assert.equal(p3.nextHint(), "已停止。点「继续处理」接着做");
+  assert.equal(p3.canGoNext(), false);
+  await clock.advance(5);
+  assert.equal(model3.calls.length, 0, "停止以后一个请求都没有发出去");
+  p3.resume();
+  await finishAll(p3, clock);
+  assert.equal(model3.calls.length, 4, "继续以后 4 篇都发了");
 });

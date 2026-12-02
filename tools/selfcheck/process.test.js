@@ -237,15 +237,20 @@ test("「重试」只重做这一篇（TB110）：失败的那篇重做，其它
   /* 停止中重试：标成等待，继续以后做 */
 });
 
-test("「不带它继续」：它保持失败、不计入剩余，其它照常结束", async () => {
+test("「不带它继续」：它保持失败、不计入剩余，其它照常结束（v0.2：Key 无效会先整批自动停下，不带它继续以后再「继续处理」）", async () => {
   const docs = [mkDoc("a", 2), mkDoc("b", 2)];
   const { p, clock } = setup({ docs, byName: { a: "bad_key" }, concurrency: 1 });
   p.enqueue(docs.map(entry)); p.start();
   await clock.runAll(); await p.whenIdle();
   assert.equal(p.item("a").proc, PROC.FAIL);
+  assert.equal(p.run.status, RUN_STATUS.STOPPED, "第一篇 Key 无效，整批自动停下，b 还没开始");
+  assert.equal(p.item("b").proc, PROC.WAIT);
   assert.equal(p.canSkip("a"), true, "Key 无效重试也没用，可以直接不带它继续");
   assert.equal(p.skip("b").ok, false, "没失败的不许");
   assert.equal(p.skip("a").ok, true);
+  assert.equal(p.run.status, RUN_STATUS.STOPPED, "停着的时候不带它继续，状态还是「已停止」");
+  assert.equal(p.resume().ok, true, "继续：b 接着做（a 已不带它）");
+  await clock.runAll(); await p.whenIdle();
   const g = p.progress();
   assert.equal(g.total, 1);
   assert.equal(g.failed, 0);
@@ -253,6 +258,80 @@ test("「不带它继续」：它保持失败、不计入剩余，其它照常�
   assert.equal(g.remaining, 0);
   assert.equal(p.run.status, RUN_STATUS.FINISHED);
   assert.equal(p.item("a").proc, PROC.FAIL, "状态还是失败，页面上照常标出");
+  assert.equal(g.canGoNext, true);
+});
+
+test("v0.2 Key 无效时整批自动停下：第一篇失败后不再发新的请求，状态「已停止」带原因；改好 Key 以后点「继续处理」要先确认，从没做完的接着做，因这个原因失败的篇也接着做", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2), mkDoc("d", 2), mkDoc("e", 2), mkDoc("f", 2)];
+  const byName = { a: "bad_key" };
+  const { p, clock, model } = setup({ docs, byName, concurrency: 3, delayMs: 50 });
+  p.enqueue(docs.map(entry)); p.start({ vendor: "mock", model: "m", key: "k1" });
+  await clock.runAll(); await p.whenIdle();
+  /* 并发 3：a、b、c 同时开始；a 立刻失败就停下，b、c 是发出去的照常完成；d、e、f 不再发 */
+  assert.equal(p.run.status, RUN_STATUS.STOPPED);
+  assert.equal(p.run.autoStop.kind, "bad_key");
+  assert.equal(p.run.autoStop.title, "Key 无效");
+  assert.match(p.progress().stopReason.message, /^Key 无效。处理已自动停止/);
+  assert.equal(p.item("a").proc, PROC.FAIL);
+  assert.equal(p.item("b").proc, PROC.DONE);
+  assert.equal(p.item("c").proc, PROC.DONE);
+  assert.ok(["d", "e", "f"].every(id => p.item(id).proc === PROC.WAIT && p.item(id).requestAttempts === 0), "d、e、f 没有发请求");
+  assert.equal(model.calls.length, 3, "一共只发了 3 次请求（a、b、c）");
+  const g = p.progress();
+  assert.equal(g.done, 2);
+  assert.equal(g.failed, 1);
+  assert.equal(g.remaining, 3, "d、e、f 是没做完的");
+  assert.equal(g.canEditSettings, true);
+  assert.equal(g.canGoNext, false);
+  assert.match(g.nextHint, /^已停止：Key 无效/);
+  /* 没改 Key 就点继续：没改过设置不用确认，但因 Key 无效失败的 a 接着做 → 又失败一次 → 又自动停下；同时发出去的 d、e 照常完成，f 仍没发 */
+  const r0 = p.resume();
+  assert.equal(r0.ok, true, JSON.stringify(r0));
+  await clock.runAll(); await p.whenIdle();
+  assert.equal(model.calls.length, 6, "又发了 a、d、e 三次（并发 3）");
+  assert.equal(p.item("a").proc, PROC.FAIL);
+  assert.equal(p.item("a").attempts, 1, "重新做算新一轮（attempts 从 0 数）");
+  assert.equal(p.item("a").retries, 0, "不是使用者点的「重试」");
+  assert.ok(["d", "e"].every(id => p.item(id).proc === PROC.DONE), "d、e 是发出去的，照常完成");
+  assert.equal(p.item("f").requestAttempts, 0, "f 还是没有发");
+  assert.equal(p.run.status, RUN_STATUS.STOPPED, "又自动停下");
+  assert.equal(types(p, "requeued").length, 1, "继续时记了一次「因这个原因失败的篇接着做」");
+  /* 改 Key：停止后改了设置，继续之前要确认（P2） */
+  byName.a = "ok";
+  assert.equal(p.noteSettings({ vendor: "mock", model: "m", key: "k2" }).changed, true);
+  assert.equal(p.needsConfirm(), true);
+  const r1 = p.resume();
+  assert.equal(r1.ok, false);
+  assert.equal(r1.needConfirm, true);
+  assert.equal(r1.message, RESUME_CONFIRM_MSG);
+  assert.equal(p.run.status, RUN_STATUS.STOPPED, "没点确定不继续");
+  assert.equal(p.resume({ confirm: true }).ok, true);
+  await clock.runAll(); await p.whenIdle();
+  assert.equal(p.run.status, RUN_STATUS.FINISHED);
+  assert.ok(docs.every(d => p.item(d.id).proc === PROC.DONE), "a、f 都接着做完了");
+  assert.equal(p.run.autoStop, null);
+  assert.equal(p.run.settingsChanged, false);
+  assert.equal(p.canGoNext(), true);
+});
+
+test("v0.2 余额不足同样整批自动停下；刷新以后保持「已停止」并带着原因，不当作被打断", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2)];
+  const store = memStore();
+  const { p, clock } = setup({ docs, byName: { a: "no_balance" }, concurrency: 1, store });
+  p.enqueue(docs.map(entry)); p.start({ vendor: "mock", model: "m", key: "k" });
+  await clock.runAll(); await p.whenIdle();
+  assert.equal(p.run.status, RUN_STATUS.STOPPED);
+  assert.equal(p.run.autoStop.kind, "no_balance");
+  assert.equal(p.item("b").proc, PROC.WAIT, "并发 1：a 失败后 b 没有开始");
+  /* 页面刷新：存下来的状态是「已停止」+ 原因，恢复以后还是停止，不是被打断 */
+  const second = createPipeline({ model: createMockCardModel({ sleep: clock.sleep, now: clock.now }), getDoc: async id => docs.find(d => d.id === id) || null, clock, concurrency: 1, store });
+  const r = await second.load();
+  assert.equal(r.restored, true);
+  assert.equal(second.run.status, RUN_STATUS.STOPPED);
+  assert.equal(second.run.interrupted, false, "不是刷新打断的");
+  assert.equal(second.run.autoStop?.kind, "no_balance");
+  assert.equal(second.progress().stopReason.title, "Key 余额不足");
+  assert.equal(second.needsConfirm(), false, "没改过设置不用确认");
 });
 
 test("处理结束以后追加的文件，点了「处理新增的 N 篇」才处理（P32）；处理进行中追加的自动接着处理", async () => {
@@ -329,6 +408,45 @@ test("刷新接着做（TB111、TB109）：处理状态、卡片、用量都恢�
   assert.equal(second.p.usageReport().total.requests, 3, "用量接着累计");
   const again = await store.cards.all();
   assert.equal(Object.keys(again).sort().join(), "a,b,c", "卡片都存进了存储层");
+});
+
+test("v0.2 开始处理就存盘、每篇做完也存盘：处理到一半直接刷新（没有点停止），回来恢复成「已停止、被打断」接着做，已完成的篇不重做", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2)];
+  const store = memStore();
+  const { p, clock } = setup({ docs, concurrency: 1, store, delayMs: 50 });
+  p.enqueue(docs.map(entry));
+  assert.equal((await store.loadRun())?.items?.a?.proc, PROC.WAIT, "加进清单就存了");
+  p.start();
+  await flush();
+  assert.equal((await store.loadRun())?.status, RUN_STATUS.RUNNING, "一开始处理就存了「处理中」（请求还在路上）");
+  await clock.runAll(); await flush();
+  await p.whenIdle();
+  const saved = await store.loadRun();
+  assert.equal(saved.status, RUN_STATUS.FINISHED);
+  assert.ok(["a", "b", "c"].every(id => saved.items[id].proc === PROC.DONE), "每篇做完都存了");
+  /* 处理到一半：让第一篇做完、第二篇卡在请求里，这时另一条 pipeline 来恢复（相当于刷新） */
+  const clock2 = createFakeClock();
+  const model2 = createMockCardModel({ byName: { b: "timeout" }, sleep: clock2.sleep, now: clock2.now });
+  const store2 = memStore();
+  const p1 = createPipeline({ model: model2, getDoc: async id => docs.find(d => d.id === id) || null, clock: clock2, concurrency: 1, store: store2 });
+  p1.enqueue(docs.map(entry)); p1.start();
+  /* 只等到第一篇做完（b 的请求一直不返回，不拨时钟），这时存下来的应该是「处理中」 */
+  for (let i = 0; i < 30 && p1.item("a").proc !== PROC.DONE; i++) await flush();
+  const mid = await store2.loadRun();
+  assert.equal(mid.status, RUN_STATUS.RUNNING, "存下来的是处理中");
+  assert.equal(mid.items.a.proc, PROC.DONE, "第一篇做完已存");
+  assert.ok([PROC.RUN, PROC.WAIT].includes(mid.items.b.proc), "第二篇还没做完（刚排到或者正在处理）");
+  const p2 = createPipeline({ model: createMockCardModel({ sleep: clock2.sleep, now: clock2.now }), getDoc: async id => docs.find(d => d.id === id) || null, clock: clock2, concurrency: 1, store: store2 });
+  const r = await p2.load();
+  assert.equal(r.restored, true);
+  assert.equal(p2.run.status, RUN_STATUS.STOPPED);
+  assert.equal(p2.run.interrupted, true, "被刷新打断的");
+  assert.equal(p2.item("a").proc, PROC.DONE, "已完成的不重做");
+  assert.equal(p2.item("b").proc, PROC.WAIT, "没做完的回到等待，继续时先做它");
+  p2.resume();
+  await clock2.runAll(); await p2.whenIdle();
+  assert.equal(p2.item("a").attempts, 1, "a 没有重做");
+  assert.equal(p2.run.status, RUN_STATUS.FINISHED);
 });
 
 test("pipeline 的参数检查；事件可以订阅；whenIdle 在发出去的请求都返回后结束", async () => {

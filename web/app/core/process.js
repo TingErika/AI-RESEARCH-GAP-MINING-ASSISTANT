@@ -11,13 +11,17 @@
      p.skip(id)                      不带这一篇继续（它保持失败，不再计入剩余）
      p.processNew()                  处理新增的 N 篇
      p.canEditSettings()             处理进行中不能改 Key 和模型（P2）；p.noteSettings(settings) 在设置改了以后调一次
-     p.progress()                    { total, done, failed, processing, waiting, remaining, etaMs, etaText, concurrency, status, ... }（TB107）
+     p.exclude(id, on)               取消勾选 / 重新勾选一篇（P32：取消勾选的不再纳入分析，已出的卡片留着）
+     p.progress()                    { total, done, failed, processing, waiting, ocrWaiting, remaining, etaMs, etaText, concurrency, status, stopReason, ... }（TB107）
+     p.canGoNext() / p.nextHint()    这一步的出口：「勾选的文献都处理完，或只剩重试后仍失败的篇目」时可以点「下一步」（4.4）
      p.usageReport()                 每篇的用量和累计用量，费用按单价表算（TB107）
      p.card(id) / p.cards()          要点卡片
      p.load()                        页面重新加载以后恢复：处理状态、卡片（重新核对一遍，TB109）、用量
      p.on(fn) / p.events             事件
      p.whenIdle()                    发出去的请求都返回、并且没有在处理的篇时结束
 
+   第二段（主会话 2026-12-01 代定）加的两处：①需识别的篇不算失败，处理状态「等待」加一句原因，不挡着这一步结束；
+   ②出现第一篇因 Key 无效或余额不足失败时整批自动停下（「已停止」加原因，不再发新的请求），改好以后点「继续处理」时这些篇接着做。
    一次请求交给 runner.js：超时、报错、限流、不合格都自动重新请求最多 3 次（间隔 10、30、60 秒），限流时并发减半（P38、TB120）。
    一篇：取文字 → 分段（一段直接出卡片；多段每段抽要点再逐级汇总，P8）→ 解析并按 P10 判合格 → 每条摘录按 P9 核实 →
         已核实不到 3 条自动重新请求一次，仍不到就标「能用的证据太少」（P39）→ 英文摘录翻译（P48）→ 存卡片 → 已完成。
@@ -33,71 +37,19 @@ import { emptyUsage, addUsage, usageWithCost, MOCK_PRICES, isPriceTable } from "
 import { READ_STATUS } from "./pdf-text.js";
 import { StorageFullError } from "./store.js";
 import { formatDuration } from "./util.js";
+/* 用词常量和纯函数在 process-util.js（第二段拆出去的）；这里原样再转出去，调用方（页面、自测）还是从 process.js 拿 */
+import {
+  RUN_STATUS, RUN_STATUS_TEXT, PROC, PROC_TEXT, LOCK_MSG, RESUME_CONFIRM_MSG, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER, LONG_DOC_PAGES,
+  OCR_WAIT_REASON, UNFINISHED, sortByPages, estimateEtaMs, settingsFingerprint, storeAdapter, newItem, isBlocked,
+} from "./process-util.js";
 
-export const RUN_STATUS = Object.freeze({ IDLE: "idle", RUNNING: "running", STOPPED: "stopped", FINISHED: "finished" });
-export const RUN_STATUS_TEXT = Object.freeze({ idle: "还没有开始", running: "处理中", stopped: "已停止", finished: "处理结束" });
-/* 一篇的处理状态（04 的 P34 六种）；new 是处理结束以后追加、还没点「处理新增的 N 篇」的，页面上按「等待」显示 */
-export const PROC = Object.freeze({ WAIT: "wait", NEW: "new", RUN: "run", OCR: "ocr", DONE: "done", STOPPED: "stopped", FAIL: "fail" });
-export const PROC_TEXT = Object.freeze({ wait: "等待", new: "等待", run: "处理中", ocr: "识别中", done: "已完成", stopped: "已停止", fail: "失败" });
-export const LOCK_MSG = "处理结束后才能修改";                                      /* P2 */
-export const RESUME_CONFIRM_MSG = "剩下的文献将用新的模型处理，费用按新的单价算";    /* P2 */
-export const RATE_LIMIT_BANNER = "厂商限制了调用次数，正在自动等待";               /* ER10 */
-export const NETWORK_BANNER = "网络断开，网络恢复后自动接着处理";                  /* ER11 */
-export const REMINDER = "处理期间不要关闭页面、不要让电脑休眠";                    /* 4.4 */
-export const LONG_DOC_PAGES = 50;                                                 /* P37：超过 50 页的排最后 */
-const UNFINISHED = new Set([PROC.WAIT, PROC.RUN, PROC.OCR, PROC.STOPPED]);
+export {
+  RUN_STATUS, RUN_STATUS_TEXT, PROC, PROC_TEXT, LOCK_MSG, RESUME_CONFIRM_MSG, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER, LONG_DOC_PAGES,
+  OCR_WAIT_REASON, sortByPages, estimateEtaMs, settingsFingerprint, storeAdapter, newItem,
+};
+/* 出现这两种失败就整批自动停下（主会话 2026-12-01 代定；04 的 ER08、ER09 写的办法是改 Key、充值以后再试） */
+const AUTO_STOP_KINDS = new Set([FAIL_KINDS.BAD_KEY, FAIL_KINDS.NO_BALANCE]);
 const LOG_LIMIT = 500;
-
-/* ---------- 纯函数 ---------- */
-
-/* 处理顺序（P37）：页数少的先，超过 50 页的排最后；一样多的按文件名 */
-export function sortByPages(items) {
-  return [...(items || [])].sort((a, b) => {
-    const ra = a.pageCount > LONG_DOC_PAGES ? 1 : 0, rb = b.pageCount > LONG_DOC_PAGES ? 1 : 0;
-    if (ra !== rb) return ra - rb;
-    if ((a.pageCount || 0) !== (b.pageCount || 0)) return (a.pageCount || 0) - (b.pageCount || 0);
-    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
-  });
-}
-
-/* 预计剩余时间：已完成的篇平均每篇花了多少时间 × 剩余篇数 ÷ 同时处理的篇数。还没有完成的篇时估不出来，返回 null */
-export function estimateEtaMs({ done, remaining, avgMs, concurrency }) {
-  if (!remaining || remaining <= 0) return 0;
-  if (!done || !(avgMs > 0)) return null;
-  const slots = Math.max(1, Math.min(concurrency || 1, remaining));
-  return Math.ceil((remaining * avgMs) / slots);
-}
-
-/* 设置的指纹：厂商、模型、Key 合起来算一个不透明的数，只用来判断「改过没有」，不存 Key 本身 */
-export function settingsFingerprint(s) {
-  const str = (s?.vendor || "") + "\n" + (s?.model || "") + "\n" + (s?.key || "");
-  let h = 5381;
-  for (const ch of str) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0;
-  return h.toString(16);
-}
-
-/* 把 createStore() 的实例接成 pipeline 要的 store 适配器（页面用）；测试里可以传自己的 */
-export function storeAdapter(store) {
-  if (!store) return null;
-  return {
-    loadRun: () => store.state.get("run"),
-    saveRun: v => store.state.set("run", v),
-    loadCards: () => store.cards.all(),
-    saveCard: (id, c) => store.cards.save(id, c),
-    loadUsage: () => store.state.get("usage"),
-    saveUsage: v => store.state.set("usage", v),
-  };
-}
-
-/* 新的一篇在 run.items 里的样子 */
-export function newItem(x) {
-  return {
-    id: x.id, name: x.name || "", pageCount: Number(x.pageCount) || 0, status: x.status || "", reason: x.reason || "",
-    ocrPages: Array.isArray(x.ocrPages) ? x.ocrPages.slice() : [],
-    proc: PROC.WAIT, attempts: 0, requestAttempts: 0, reqSeq: 0, retries: 0, rerequested: false, segments: 0, fail: null, skip: !!x.skip,
-    startedAt: null, finishedAt: null, busyMs: 0, interrupted: false, verifiedCount: null, translationError: "", rerequestError: "",
-  };
-}
 
 const verdict = p => (p.ok ? true : { ok: false, reason: p.reason });
 const docIdOf = taskId => String(taskId || "").split(":")[0];
@@ -125,6 +77,7 @@ export function createPipeline(options = {}) {
   const freshRun = () => ({
     version: 1, status: RUN_STATUS.IDLE, order: [], items: {}, startedAt: null, finishedAt: null, stoppedAt: null,
     pauses: [], settingsFingerprint: "", settingsChanged: false, confirmedAt: null, interrupted: false, log: [],
+    autoStop: null,   /* 因 Key 无效或余额不足自动停下时记 { kind, title, message, advice, docId }；手动停止是 null */
   });
   let run = freshRun();
   const cards = {};                                        /* docId -> 卡片 */
@@ -227,11 +180,33 @@ export function createPipeline(options = {}) {
   }
 
   /* ---------- 处理一篇 ---------- */
+  const dropped = it => run.items[it.id] !== it;   /* 这一篇已经不在清单里了（清空重来以后，发出去的请求才返回） */
   function failItem(it, info) {
+    if (dropped(it)) return;
     it.proc = PROC.FAIL;
     it.fail = { ...info, retries: it.retries };
     if (it.startedAt != null && it.finishedAt == null) it.finishedAt = now();
     emit("fail", { docId: it.id, kind: info.kind, message: info.message });
+    /* Key 无效、余额不足：第一篇失败就整批自动停下，不再发新的请求（改好 Key 或充值以后点「继续处理」） */
+    if (AUTO_STOP_KINDS.has(info.kind) && run.status === RUN_STATUS.RUNNING) {
+      run.autoStop = { kind: info.kind, title: info.title, message: info.message, advice: info.advice, docId: it.id };
+      emit("auto-stop", { docId: it.id, kind: info.kind, message: info.message });
+      p.stop();
+    }
+  }
+  /* 回到「等待」：不带原因的是排队等着做；带原因的是需识别的篇，识别功能做好以前不派给它 */
+  function waitItem(it, reason = "", needsOcr = false) {
+    it.proc = PROC.WAIT;
+    it.waitReason = reason;
+    it.needsOcr = needsOcr || it.needsOcr;
+    it.fail = null;
+    it.attempts = Math.max(0, it.attempts - 1);
+    Object.assign(it, { startedAt: null, finishedAt: null, busyMs: 0 });
+    if (reason) { emit("wait", { docId: it.id, reason }); persistRun(); }
+  }
+  /* 「重试」或「继续处理」以前把这一篇恢复成没做过的样子 */
+  function resetItem(it) {
+    Object.assign(it, { proc: PROC.WAIT, fail: null, waitReason: "", interrupted: true, attempts: 0, requestAttempts: 0, rerequested: false, finishedAt: null, busyMs: 0, verifiedCount: null, translationError: "", rerequestError: "", startedAt: null });
   }
   const makeCard = (it, doc, segs) => (segs.length === 1 ? requestCard(it, doc, segs[0]) : summarizePath(it, doc, segs));
 
@@ -248,9 +223,9 @@ export function createPipeline(options = {}) {
       if (doc.status === READ_STATUS.BROKEN) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.BROKEN)); }
       if (doc.status === READ_STATUS.LOCKED) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.PASSWORD)); }
       if (doc.status === READ_STATUS.NEED_OCR) {
-        /* 识别要等第 5 步：这里只留接口 ocr.recognize(doc, { signal }) → { pages: [{ page, text }] }（也接受直接给页数组）。
-           没有识别接口时按失败处理，说明写清楚 */
-        if (!ocr) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.NEED_OCR)); }
+        /* 识别要等第 5 步：接口是 ocr.recognize(doc, { signal }) → { pages: [{ page, text }] }（也接受直接给页数组）。
+           没有识别接口时不按失败处理：处理状态「等待」加一句原因，不算失败，也不挡着这一步结束（主会话 2026-12-01 代定，04 的 P34、4.4） */
+        if (!ocr) return waitItem(it, OCR_WAIT_REASON, true);
         it.proc = PROC.OCR; emit("ocr", { docId: it.id });
         const pages = await requestTask(it, "ocr", ({ signal }) => ocr.recognize(doc, { signal }),
           v => (Array.isArray(v?.pages) || Array.isArray(v) ? true : { ok: false, reason: "识别结果里没有页" }),
@@ -275,6 +250,7 @@ export function createPipeline(options = {}) {
       card.tooFewEvidence = countVerified(card) < MIN_VERIFIED;
       card.evidenceNote = card.tooFewEvidence ? TOO_FEW_EVIDENCE : "";
       it.verifiedCount = countVerified(card);
+      if (dropped(it)) return;
       await persistCard(it.id, card);
       /* P48 第⑤条：英文摘录由模型翻译，标「AI 翻译」，费用计入用量。翻译失败不影响卡片 */
       const english = card.items.filter(x => !x.notFound && isEnglishQuote(x.quote));
@@ -302,8 +278,9 @@ export function createPipeline(options = {}) {
 
   /* ---------- 排队和调度 ---------- */
   const items = () => Object.values(run.items);
+  /* 下一个要做的：等待中的、派得到的（需识别的篇在识别功能做好以前、取消勾选的篇都不派） */
   function nextWait() {
-    const list = sortByPages(items().filter(it => it.proc === PROC.WAIT));
+    const list = sortByPages(items().filter(it => it.proc === PROC.WAIT && !isBlocked(it)));
     /* 刷新或停止时被打断的那些篇排在最前（「从没做完的那一篇接着做」） */
     return list.find(it => it.interrupted) || list[0] || null;
   }
@@ -314,13 +291,18 @@ export function createPipeline(options = {}) {
       if (!it) break;
       active++;
       it.interrupted = false;
-      processItem(it).catch(e => failItem(it, failureFromError(e, { attempts: it.attempts }))).finally(() => { active--; emit("settled", { docId: it.id }); settle(); schedule(); });
+      processItem(it).catch(e => failItem(it, failureFromError(e, { attempts: it.attempts }))).finally(() => { active--; emit("settled", { docId: it.id }); persistRun(); settle(); schedule(); });
     }
     settle();
   }
-  const hasUnfinished = () => items().some(it => !it.skip && UNFINISHED.has(it.proc));
+  /* 还有没有没做完的篇（跳过的、取消勾选的、等识别的不算） */
+  const hasUnfinished = () => items().some(it => !it.skip && !isBlocked(it) && UNFINISHED.has(it.proc));
+  /* 因 Key 无效或余额不足自动停下时失败的那些篇（继续的时候要接着做；两种原因都是改 Key 或充值能解决的） */
+  const autoStopFails = () => (run.autoStop ? items().filter(it => it.proc === PROC.FAIL && !it.skip && !it.excluded && AUTO_STOP_KINDS.has(it.fail?.kind)) : []);
   function settle() {
     if (active > 0 || runner.inflight > 0 || hasUnfinished()) return;
+    /* 因 Key 无效、余额不足自动停下的：还有因这个原因失败的篇没处理，保持「已停止」，等使用者改好以后点「继续处理」 */
+    if (run.autoStop && autoStopFails().length) return;
     if (run.status === RUN_STATUS.RUNNING || run.status === RUN_STATUS.STOPPED) {
       run.status = RUN_STATUS.FINISHED;
       run.finishedAt = now();
@@ -342,14 +324,23 @@ export function createPipeline(options = {}) {
   const pausedWallMs = () => run.pauses.reduce((s, p) => s + Math.max(0, (p.end ?? now()) - p.start), 0);
 
   const p = {
-    /* 加进清单。list 里每项 { id, name, pageCount, status, ocrPages } */
+    /* 加进清单。list 里每项 { id, name, pageCount, status, ocrPages, excluded } */
     enqueue(list) {
       let added = 0;
       for (const x of list || []) {
         if (!x || x.id == null) continue;
-        if (run.items[x.id]) { Object.assign(run.items[x.id], { name: x.name || run.items[x.id].name, pageCount: Number(x.pageCount) || run.items[x.id].pageCount }); continue; }
+        if (run.items[x.id]) {
+          /* 已经在清单里的只更新名字、页数、读取状态和勾选 */
+          const it0 = run.items[x.id];
+          Object.assign(it0, { name: x.name || it0.name, pageCount: Number(x.pageCount) || it0.pageCount, status: x.status || it0.status, ocrPages: Array.isArray(x.ocrPages) ? x.ocrPages.slice() : it0.ocrPages, excluded: x.excluded === undefined ? it0.excluded : !!x.excluded });
+          /* 重新解析过、不再需要识别的篇：去掉等待的原因，排队等着做 */
+          if (it0.waitReason && x.status && x.status !== READ_STATUS.NEED_OCR && it0.proc === PROC.WAIT) it0.waitReason = "";
+          continue;
+        }
         const it = newItem(x);
         it.proc = run.status === RUN_STATUS.FINISHED ? PROC.NEW : PROC.WAIT;
+        /* 需识别的篇：识别功能没有以前按「等待」加原因显示，不派给它 */
+        if (x.status === READ_STATUS.NEED_OCR && !ocr) { it.waitReason = OCR_WAIT_REASON; it.needsOcr = true; }
         run.items[x.id] = it;
         added++;
       }
@@ -357,6 +348,7 @@ export function createPipeline(options = {}) {
       emit("queued", { added });
       persistRun();
       schedule();
+      settle();
       return added;
     },
     /* 开始处理 */
@@ -367,6 +359,8 @@ export function createPipeline(options = {}) {
       run.status = RUN_STATUS.RUNNING;
       run.startedAt = now();
       emit("started", { total: items().length });
+      /* 立刻存一次：刷新回来才知道是处理中被打断的（4.4「刷新或中断」） */
+      persistRun();
       schedule();
       return { ok: true };
     },
@@ -383,14 +377,20 @@ export function createPipeline(options = {}) {
       settle();
       return { ok: true };
     },
-    needsConfirm() { return run.settingsChanged && run.status === RUN_STATUS.STOPPED && hasUnfinished(); },
-    /* 继续：从没做完的那一篇接着做。停止后改过 Key 或模型的要先确认（P2） */
+    /* 停止后改过 Key 或模型，继续之前要确认（P2）。因 Key 无效、余额不足自动停下的，那些失败的篇也算没做完 */
+    needsConfirm() { return run.settingsChanged && run.status === RUN_STATUS.STOPPED && (hasUnfinished() || autoStopFails().length > 0); },
+    /* 继续：从没做完的那一篇接着做。停止后改过 Key 或模型的要先确认（P2）。
+       因 Key 无效或余额不足自动停下的：改好以后继续时，因这个原因失败的篇接着做 */
     resume({ confirm = false } = {}) {
       if (run.status === RUN_STATUS.RUNNING) return { ok: true };
       if (run.status !== RUN_STATUS.STOPPED) return { ok: false, reason: RUN_STATUS_TEXT[run.status] };
-      if (!hasUnfinished()) return { ok: false, reason: "没有没做完的文献" };
+      const requeue = autoStopFails();
+      if (!hasUnfinished() && !requeue.length) return { ok: false, reason: "没有没做完的文献" };
       if (p.needsConfirm() && !confirm) return { ok: false, needConfirm: true, message: RESUME_CONFIRM_MSG };
       if (p.needsConfirm() && confirm) { run.settingsChanged = false; run.confirmedAt = now(); emit("confirmed", {}); }
+      for (const it of requeue) resetItem(it);
+      if (requeue.length) emit("requeued", { docIds: requeue.map(it => it.id), kind: run.autoStop.kind });
+      run.autoStop = null;
       closePause();
       run.status = RUN_STATUS.RUNNING;
       run.interrupted = false;
@@ -407,7 +407,7 @@ export function createPipeline(options = {}) {
       if (!it) return { ok: false, reason: "没有这一篇" };
       if (it.proc !== PROC.FAIL) return { ok: false, reason: "这一篇不是失败状态" };
       it.retries++;
-      Object.assign(it, { proc: PROC.WAIT, fail: null, interrupted: true, attempts: 0, requestAttempts: 0, rerequested: false, finishedAt: null, busyMs: 0, verifiedCount: null, translationError: "", rerequestError: "" });
+      resetItem(it);
       emit("retry", { docId: id, retries: it.retries });
       if (run.status === RUN_STATUS.FINISHED) {
         /* 结束到重试之间的时间不算处理时间 */
@@ -434,6 +434,21 @@ export function createPipeline(options = {}) {
       const it = run.items[id];
       return !!it && it.proc === PROC.FAIL && !it.skip && (it.retries >= 1 || it.fail?.retryable === false);
     },
+    /* P32：取消勾选的文献不再纳入分析（等待中的不再派给它，已出的卡片留着）；重新勾选就接着排队 */
+    exclude(id, on) {
+      const it = run.items[id];
+      if (!it) return { ok: false, reason: "没有这一篇" };
+      it.excluded = !!on;
+      emit("exclude", { docId: id, excluded: it.excluded });
+      if (!it.excluded && it.proc === PROC.WAIT && !it.waitReason) {
+        /* 处理已结束的：重新勾选的篇算「新增」，点了「处理新增的 N 篇」才做；处理进行中的接着排队 */
+        if (run.status === RUN_STATUS.RUNNING) schedule();
+        else if (run.status === RUN_STATUS.FINISHED) it.proc = PROC.NEW;
+      }
+      settle();
+      persistRun();
+      return { ok: true };
+    },
     /* P32：处理结束以后追加的，点了才处理 */
     processNew() {
       const news = items().filter(it => it.proc === PROC.NEW);
@@ -446,6 +461,15 @@ export function createPipeline(options = {}) {
       return { ok: true, count: news.length };
     },
     pendingNew() { return items().filter(it => it.proc === PROC.NEW).length; },
+    /* 测试条「清空并重来」用：清掉内存里的处理状态、卡片、用量（存下来的由页面的 clearOnClose 一起清） */
+    reset() {
+      if (run.status === RUN_STATUS.RUNNING) p.stop();
+      run = freshRun();
+      for (const k of Object.keys(cards)) delete cards[k];
+      usage = { total: emptyUsage(), perDoc: {} };
+      setBanner("");
+      emit("reset", {});
+    },
     /* P2：处理进行中不能改 Key 和模型 */
     canEditSettings() { return run.status !== RUN_STATUS.RUNNING ? { allowed: true } : { allowed: false, reason: LOCK_MSG }; },
     /* 设置改了以后由页面调一次：处理进行中不许改（页面应该已经拦住）；停止后改了的，继续之前要确认 */
@@ -472,24 +496,28 @@ export function createPipeline(options = {}) {
         run = { ...freshRun(), ...savedRun, pauses: [], log: [] };
         run.items = Object.fromEntries(Object.entries(run.items).map(([id, it]) => [id, { ...newItem(it), ...it }]));
         let unfinished = 0;
+        /* 存下来时正在处理的，是被刷新打断的（页面回来后接着做，4.4）；存下来时已经停止的（手动停的、自动停的）保持停止 */
+        const wasRunning = run.status === RUN_STATUS.RUNNING;
         for (const it of Object.values(run.items)) {
-          if (UNFINISHED.has(it.proc)) { unfinished++; if (it.proc === PROC.RUN || it.proc === PROC.STOPPED) { it.proc = PROC.WAIT; it.interrupted = true; } }
+          if (UNFINISHED.has(it.proc) && !isBlocked(it)) { unfinished++; if (it.proc === PROC.RUN || it.proc === PROC.STOPPED) { it.proc = PROC.WAIT; it.interrupted = true; } }
         }
-        if (unfinished && run.status !== RUN_STATUS.IDLE) { run.status = RUN_STATUS.STOPPED; run.interrupted = true; pushPause(); }
+        if (unfinished && run.status !== RUN_STATUS.IDLE) { run.status = RUN_STATUS.STOPPED; run.interrupted = wasRunning; pushPause(); }
         else if (!unfinished && run.status !== RUN_STATUS.IDLE) run.status = RUN_STATUS.FINISHED;
         recomputeOrder();
       }
-      const unfinished = items().filter(it => UNFINISHED.has(it.proc)).length;
+      const unfinished = items().filter(it => UNFINISHED.has(it.proc) && !isBlocked(it)).length;
       emit("loaded", { unfinished, reverified });
-      return { restored: !!savedRun, unfinished, reverified, needsConfirm: p.needsConfirm(), status: run.status };
+      return { restored: !!savedRun, unfinished, reverified, needsConfirm: p.needsConfirm(), status: run.status, interrupted: run.interrupted };
     },
     /* 数据 */
     progress() {
       const list = items();
-      const counted = list.filter(it => !it.skip);
+      const counted = list.filter(it => !it.skip && !it.excluded);
       const done = counted.filter(it => it.proc === PROC.DONE);
       const processing = counted.filter(it => [PROC.RUN, PROC.OCR, PROC.STOPPED].includes(it.proc)).length;
-      const waiting = counted.filter(it => it.proc === PROC.WAIT).length;
+      const waiting = counted.filter(it => it.proc === PROC.WAIT && !it.waitReason).length;
+      /* 需识别的篇：在等待，但识别功能做好以前不派给它（不算失败，也不算剩余） */
+      const ocrWaiting = counted.filter(it => it.proc === PROC.WAIT && !!it.waitReason).length;
       const remaining = processing + waiting;
       const measured = done.filter(it => it.busyMs > 0);
       const avgMs = measured.length ? measured.reduce((s, it) => s + it.busyMs, 0) / measured.length : 0;
@@ -497,13 +525,32 @@ export function createPipeline(options = {}) {
       return {
         status: run.status, statusText: RUN_STATUS_TEXT[run.status], interrupted: run.interrupted, banner,
         total: counted.length, done: done.length, failed: counted.filter(it => it.proc === PROC.FAIL).length,
-        processing, waiting, remaining, pendingNew: p.pendingNew(),
+        processing, waiting, ocrWaiting, remaining, pendingNew: p.pendingNew(), excluded: list.filter(it => it.excluded).length,
+        stopReason: run.autoStop ? { ...run.autoStop } : null,
         etaMs, etaText: etaMs == null ? "暂时估不出来" : (etaMs === 0 ? "0 秒" : formatDuration(etaMs / 1000)),
         concurrency: runner.concurrency, inflight: runner.inflight, avgMsPerDoc: Math.round(avgMs),
         needsConfirm: p.needsConfirm(), settingsChanged: run.settingsChanged, canEditSettings: p.canEditSettings().allowed,
+        canGoNext: p.canGoNext(), nextHint: p.nextHint(),
         elapsedMs: run.startedAt == null ? 0 : Math.max(0, now() - run.startedAt - pausedWallMs()),
         procText: Object.fromEntries(list.map(it => [it.id, PROC_TEXT[it.proc] || it.proc])),
       };
+    },
+    /* 这一步的出口（4.4）：勾选的文献都处理完，或只剩重试后仍失败的篇目（重试也没用的那几种也算）；追加的还没点「处理新增」也不算完 */
+    canGoNext() {
+      if (run.status !== RUN_STATUS.FINISHED || p.pendingNew()) return false;
+      return items().every(it => it.skip || it.excluded || it.proc !== PROC.FAIL || p.canSkip(it.id));
+    },
+    /* 「下一步」旁边的话：还差什么能往下走（04 的 4.1）；可以走时写一句能走 */
+    nextHint() {
+      const st = run.status;
+      const live = items().filter(it => !it.skip && !it.excluded);
+      if (st === RUN_STATUS.IDLE) return "还差：回到「上传」点「开始分析」";
+      if (st === RUN_STATUS.RUNNING) return "还差：还有 " + live.filter(it => UNFINISHED.has(it.proc) && !it.waitReason).length + " 篇在处理";
+      if (st === RUN_STATUS.STOPPED) return run.autoStop ? "已停止：" + run.autoStop.title + "。改好以后点「继续处理」" : "已停止。点「继续处理」接着做";
+      const blocked = live.filter(it => it.proc === PROC.FAIL && !p.canSkip(it.id));
+      if (blocked.length) return "还差：" + blocked.length + " 篇失败了，点「重试」，或者「不带它继续」";
+      if (p.pendingNew()) return "还有 " + p.pendingNew() + " 篇新增的文献没有处理，点「处理新增的 N 篇」";
+      return "勾选的文献都处理完了，可以进入下一步";
     },
     usageReport() {
       const perDoc = {};

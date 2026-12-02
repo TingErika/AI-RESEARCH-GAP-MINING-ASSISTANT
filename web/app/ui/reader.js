@@ -3,7 +3,8 @@
    上一页、下一页、放大成整屏、收起。
    给后面步骤用的函数：reader.open({ fileId, page, quote, verified })
      跳到那一页；verified 为真并且是文字页时，把这句话标亮（locateQuote 找位置，pdf.js 文字项的坐标画块）；
-     「未核实」的只跳页不标亮并说明；需识别的页只跳页不标亮，提示「识别可能有错，请对照原图」。 */
+     「未核实」的只跳页不标亮并说明；需识别的页只跳页不标亮，提示「识别可能有错，请对照原图」。
+   v0.2（第 3 步第二段）：打开的过程中已经收起的，不再画、不再把原文栏打开。 */
 
 import { openPdfDocument, itemsToText, READ_STATUS } from "../core/pdf-text.js";
 import { locateQuote } from "../core/locate.js";
@@ -130,6 +131,8 @@ export function createReader(ctx) {
 
   async function render() {
     const seq = ++R.seq;
+    /* 打开的过程中（等宽度过渡、取文件、画页）使用者已经收起了：不再画，也不再把原文栏打开 */
+    if (!R.open) return;
     R.lastHighlights = 0;
     R.lastError = null;
     $("reader").classList.add("open");
