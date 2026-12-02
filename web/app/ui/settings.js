@@ -4,7 +4,8 @@
    不编造任何厂商的模型名和价格。
    v0.2（第 3 步第二段）：处理进行中锁住厂商、模型、Key，旁边写明「处理结束后才能修改」（P2）；
    「还没有 Key？」的三步说明（注册、充值、复制 Key）搭好结构，写明预计花费的口径（P48 第③条），厂商网站的链接和金额等厂商选定以后补；
-   Key 改了以后告诉处理流程（ctx.process.noteSettings），停止后改过的继续以前要确认。 */
+   Key 改了以后告诉处理流程（ctx.process.noteSettings），停止后改过的继续以前要确认。
+   v0.3（2026-12-02，外观重做）：设置盒子里厂商、模型并排，Key 和「测试连接」各占一整行（只加了 class，文字、控件、行为没动）。 */
 
 import { escapeHtml as esc } from "../core/util.js";
 import { MIN_BROWSER_LABEL } from "../core/util.js";
@@ -40,12 +41,13 @@ export function renderSettings(ctx) {
     : "首版接哪一家厂商还没有定：三家候选（DeepSeek、火山方舟、阿里百炼）对比以后定。定下来以前只能先填 Key，不能测试连接。";
   const model = isMock ? "<option selected>模拟接口（测试用）</option>" : '<option selected>—（厂商定了以后再选）</option>';
   let h = '<h1>1 设置</h1><p class="lead">先选好模型，填上你自己的 ' + term("API Key") + "，连得上再往下走。</p>";
-  h += '<div class="box"><label class="fld"><span class="t">厂商</span><select data-bind="vendor"' + dis + ">" + vendor + "</select><span class=\"exp\">" + esc(vendorExp) + "</span></label>";
+  /* v0.3（外观）：盒子里厂商、模型并排一行（.form 两列网格），Key、测试各占一整行（.span2）；只加了 class，文字和控件没动 */
+  h += '<div class="box form"><label class="fld"><span class="t">厂商</span><select data-bind="vendor"' + dis + ">" + vendor + "</select><span class=\"exp\">" + esc(vendorExp) + "</span></label>";
   h += '<label class="fld"><span class="t">模型</span><select disabled>' + model + "</select></label>";
-  h += '<label class="fld"><span class="t">API Key</span><div class="row"><input type="' + (S.keyShow ? "text" : "password") + '" data-live="key" id="keyIn" value="' + esc(settings.key) + '" placeholder="粘贴你的 Key" autocomplete="off" spellcheck="false"' + dis + ">" +
+  h += '<label class="fld span2"><span class="t">API Key</span><div class="row"><input type="' + (S.keyShow ? "text" : "password") + '" data-live="key" id="keyIn" value="' + esc(settings.key) + '" placeholder="粘贴你的 Key" autocomplete="off" spellcheck="false"' + dis + ">" +
     '<button type="button" data-act="keyShow">' + (S.keyShow ? "隐藏" : "显示") + '</button><button type="button" data-act="keyClear"' + dis + ">清除 Key</button></div>" +
     (lock ? '<span class="exp" id="lockMsg">' + esc(LOCK_MSG) + "。想改，先回到「处理」点「停止处理」。</span>" : '<span class="exp">Key 只保存在你的电脑上，可随时修改或清除。</span>') + "</label>";
-  h += '<div class="row"><button type="button" class="primary" data-act="test"' + (canTest ? "" : " disabled") + '>测试连接</button><span class="small muted">会分别测文字模型和看图模型，各发一次很短的请求。</span></div><div id="testRes">' + testResHtml(S) + "</div></div>";
+  h += '<div class="row span2"><button type="button" class="primary" data-act="test"' + (canTest ? "" : " disabled") + '>测试连接</button><span class="small muted">会分别测文字模型和看图模型，各发一次很短的请求。</span></div><div id="testRes" class="span2">' + testResHtml(S) + "</div></div>";
   /* 「还没有 Key？」的三步说明（TB102）：结构照原型；厂商网站的链接和金额现在没有（厂商没有选定），如实写 */
   h += '<details id="helpBox"' + (S.helpOpen ? " open" : "") + '><summary>还没有 Key？</summary><p>照下面三步做：</p><ol class="help-steps">' +
     "<li><b>注册</b>：在厂商的网站注册（用手机号或邮箱）。" + esc(VENDOR_PENDING) + "，注册页的链接到时补在这里。</li>" +

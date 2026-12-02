@@ -364,6 +364,55 @@ test("v0.2：只有需识别的篇时这一步直接结束、可以进下一步�
   assert.ok(p2.card("a"), "已出的卡片留着");
 });
 
+test("v0.3：取消勾选以后重新勾选（P32）：有卡片的篇直接算回来、不当新增、不重做；等待中取消的重新勾选才算新增；已处理篇数和总数只算勾选着的", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2), mkDoc("d", 2)];
+  const { p, clock, model } = setup({ docs, concurrency: 1 });
+  p.enqueue(docs.map(entry)); p.start();
+  /* 处理中取消勾选 d（等待中，还没有卡片）：d 不做 */
+  p.exclude("d", true);
+  await finishAll(p, clock);
+  assert.equal(p.run.status, RUN_STATUS.FINISHED);
+  assert.equal(p.item("d").proc, PROC.WAIT, "等待中取消勾选的没有做");
+  let g = p.progress();
+  assert.equal(g.total, 3, "总数只算勾选着的");
+  assert.equal(g.done, 3);
+  /* 有卡片的篇 a 取消勾选：已处理篇数和总数都少一篇，卡片还在 */
+  p.exclude("a", true);
+  g = p.progress();
+  assert.equal(g.total, 2); assert.equal(g.done, 2); assert.equal(g.excluded, 2);
+  assert.ok(p.card("a"), "已出的卡片留着");
+  /* 重新勾选 a：直接算回来，不当新增、不重新处理，卡片还是原来那张 */
+  const cardBefore = p.card("a"), callsBefore = model.calls.length;
+  p.exclude("a", false);
+  g = p.progress();
+  assert.equal(p.item("a").proc, PROC.DONE, "有卡片的篇重新勾选还是已完成");
+  assert.equal(g.total, 3); assert.equal(g.done, 3, "已处理篇数和总数只算勾选着的");
+  assert.equal(p.pendingNew(), 0, "有卡片的篇重新勾选不算新增");
+  assert.equal(p.card("a"), cardBefore, "卡片还是原来那一张");
+  assert.equal(model.calls.length, callsBefore, "没有重新处理");
+  assert.equal(g.canGoNext, true);
+  /* 重新勾选 d（没有卡片、等待中被取消的）：处理已结束，算「新增」，点了才处理 */
+  p.exclude("d", false);
+  assert.equal(p.item("d").proc, PROC.NEW);
+  assert.equal(p.pendingNew(), 1);
+  assert.equal(model.calls.length, callsBefore, "没点「处理新增的 N 篇」以前不处理");
+  assert.equal(p.canGoNext(), false, "有新增没处理不能进下一步");
+  /* 算了新增又取消勾选：不算新增，不出现「处理新增」 */
+  p.exclude("d", true);
+  assert.equal(p.item("d").proc, PROC.WAIT, "新增又取消勾选的退回等待");
+  assert.equal(p.pendingNew(), 0);
+  assert.equal(p.progress().total, 3, "总数仍只算勾选着的");
+  assert.equal(p.canGoNext(), true);
+  assert.equal(p.processNew().ok, false, "没有勾选着的新增，点了也不处理");
+  /* 再勾选并点「处理新增的 1 篇」：只有 d 做了 */
+  p.exclude("d", false);
+  assert.equal(p.processNew().count, 1);
+  await finishAll(p, clock);
+  assert.equal(p.item("d").proc, PROC.DONE);
+  assert.equal(p.progress().done, 4);
+  assert.equal(p.card("a"), cardBefore, "a 的卡片始终是原来那一张");
+});
+
 test("v0.2 出口（4.4）：都处理完，或只剩重试后仍失败的篇目（重试也没用的那几种）时可以进下一步；「下一步」旁边的话", async () => {
   const docs = [mkDoc("a", 2), mkDoc("b", 2), mkDoc("c", 2), mkDoc("d", 2)];
   const byName = { a: "error", b: "refuse" };

@@ -1,5 +1,6 @@
 /* 页面框架：步骤条、页脚、顶部提示、弹层、提示消息、文献清单抽屉、浏览器提示、事件绑定。
-   布局、文字、按钮名照 05-原型/index.html。所有显示到页面上的文字都经过 escapeHtml。 */
+   布局、文字、按钮名照 05-原型/index.html。所有显示到页面上的文字都经过 escapeHtml。
+   v0.4（2026-12-02，外观重做）：步骤条的编号和名字各包一层 span 给样式用（文字不变）；提示消息只是改了显示的位置（样式），行为不变。 */
 
 import { escapeHtml as esc, formatSize } from "../core/util.js";
 import { browserProblem, UNSUPPORTED_BROWSER_MESSAGE } from "../core/util.js";
@@ -24,6 +25,8 @@ export function createFrame(ctx) {
     setStepRenderer(fn) { renderStep = fn; },
 
     /* ---------- 提示消息、弹层、顶部提示条 ---------- */
+    /* 提示消息：加一条、几秒后自动消失（行为不变）。v0.4 起只在样式上改到页眉下方居中显示（styles.css），不再叠在右下角盖住卡片。
+       （试过「同一句只留一条」，浏览器自测按新出现的条数判断，取消） */
     toast(msg, kind, ms) {
       const t = document.createElement("div");
       t.className = "toast " + (kind || "");
@@ -61,7 +64,8 @@ export function createFrame(ctx) {
         const n = i + 1;
         let cls = n === S.step ? "cur" : (n <= S.maxStep ? "done" : "");
         const title = n <= S.maxStep ? "回到第 " + n + " 步" : "还没走到这一步";
-        return '<li class="' + cls + '" data-act="nav" data-n="' + n + '" title="' + title + '">' + n + " " + esc(nm) + "</li>";
+        /* 编号和名字各包一层（样式用），文字还是「1 设置」 */
+        return '<li class="' + cls + '" data-act="nav" data-n="' + n + '" title="' + title + '"><span class="n">' + n + '</span> <span class="lbl">' + esc(nm) + "</span></li>";
       }).join("");
     },
     /* 返回 [是否显示按钮, 按钮文字, 是否可点, 提示]。提示写给使用者看：还差什么能往下走（04 的 4.1），不出现「开发步」这类词 */

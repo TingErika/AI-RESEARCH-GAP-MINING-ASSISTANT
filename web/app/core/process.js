@@ -434,24 +434,31 @@ export function createPipeline(options = {}) {
       const it = run.items[id];
       return !!it && it.proc === PROC.FAIL && !it.skip && (it.retries >= 1 || it.fail?.retryable === false);
     },
-    /* P32：取消勾选的文献不再纳入分析（等待中的不再派给它，已出的卡片留着）；重新勾选就接着排队 */
+    /* P32：取消勾选的文献不再纳入分析（等待中的不再派给它，已出的卡片留着）；重新勾选就接着排队。
+       v0.3（主会话 2026-12-02 代定，依据 P32「已经出的要点卡片留着，重新勾选就不用再处理」）：
+       - 已经出了卡片的篇（已完成）重新勾选：直接算回来，不当「新增」，不重新处理，卡片还是原来那张；
+       - 只有等待中被取消勾选、没有卡片的篇，处理结束以后重新勾选才算「新增」，点了「处理新增的 N 篇」才处理；
+       - 算了「新增」又取消勾选的，退回等待，不算新增（pendingNew 只算勾选着的） */
     exclude(id, on) {
       const it = run.items[id];
       if (!it) return { ok: false, reason: "没有这一篇" };
       it.excluded = !!on;
       emit("exclude", { docId: id, excluded: it.excluded });
-      if (!it.excluded && it.proc === PROC.WAIT && !it.waitReason) {
+      if (it.excluded) {
+        if (it.proc === PROC.NEW) it.proc = PROC.WAIT;
+      } else if (it.proc === PROC.WAIT && !it.waitReason) {
         /* 处理已结束的：重新勾选的篇算「新增」，点了「处理新增的 N 篇」才做；处理进行中的接着排队 */
         if (run.status === RUN_STATUS.RUNNING) schedule();
         else if (run.status === RUN_STATUS.FINISHED) it.proc = PROC.NEW;
       }
+      /* 已完成的篇（有卡片）重新勾选：什么都不用做，progress() 按「现在勾选着的」重新算进来，卡片不重做 */
       settle();
       persistRun();
       return { ok: true };
     },
     /* P32：处理结束以后追加的，点了才处理 */
     processNew() {
-      const news = items().filter(it => it.proc === PROC.NEW);
+      const news = items().filter(it => it.proc === PROC.NEW && !it.excluded);
       if (!news.length) return { ok: false, reason: "没有新增的文献" };
       for (const it of news) it.proc = PROC.WAIT;
       if (run.status === RUN_STATUS.FINISHED) { run.status = RUN_STATUS.RUNNING; run.finishedAt = null; }
@@ -460,7 +467,7 @@ export function createPipeline(options = {}) {
       schedule();
       return { ok: true, count: news.length };
     },
-    pendingNew() { return items().filter(it => it.proc === PROC.NEW).length; },
+    pendingNew() { return items().filter(it => it.proc === PROC.NEW && !it.excluded).length; },
     /* 测试条「清空并重来」用：清掉内存里的处理状态、卡片、用量（存下来的由页面的 clearOnClose 一起清） */
     reset() {
       if (run.status === RUN_STATUS.RUNNING) p.stop();
