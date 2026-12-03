@@ -338,6 +338,11 @@ async function runBrowser(name) {
       check(JSON.stringify(isolated.labels) === JSON.stringify(["来自某篇文献的做法", "AI 的推测", "未核实"]) && isolated.invalidButtons === 0, "非法 Q999 明确标未核实，不冒充 AI 推测也不给假出处", isolated);
       check(isolated.xssImages === 0 && isolated.xssText.includes("<img") && isolated.xssText.includes("<svg") && await p.eval("window.__step6Xss") === 0, "浏览器 DOM 中 HTML 与表格 payload 仅显示为文字，没有 img/svg/script 节点或执行", isolated);
       check(!(await p.eval("document.documentElement.outerHTML")).includes(FAKE_KEY.slice(0, 6)), "页面 DOM 源码不含假 Key 前六位");
+      check((await state()).exported === true && !(await state()).export.shouldWarn, "全部导出成功后处于无需离开提醒状态");
+      const beforeCloseDialogs = dialogEvents.length, closing = cdp.send("Page.close", {}).catch(() => null);
+      await Promise.race([closing, sleep(5000)]); await p.wait(300);
+      const remainingPages = await browser.listPages();
+      check(dialogEvents.length === beforeCloseDialogs && !remainingPages.some(x => x.id === p.targetId), "导出成功后实际 Page.close 无原生提醒且标签页关闭");
     });
 
     fs.writeFileSync(path.join(OUT, `${name}-docx-independent.json`), JSON.stringify(downloads, null, 2));
