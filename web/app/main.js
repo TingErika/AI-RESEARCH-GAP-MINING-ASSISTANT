@@ -1,7 +1,7 @@
 /* 入口：启动顺序照原型（打开网页就在第 1 步，不用安装、不用登录）。
    ① 看网址带不带 ?mock=1；② 打开本机存储，按 P14 方案一决定上一次的清单接着用还是清除；
    ③ 看是不是后开的窗口（ER43）；④ 接上第 3 步的处理流程（恢复处理状态；被刷新打断的接着做）；
-   ④b 接上归类、缺口、选题的流程（core/analysis.js，第 4 步 v0.2）：出过卡片的文献交给它，第 4、5、6 屏按它的状态画；⑤ 画页面；
+   ④b 接上归类、缺口、选题的流程（core/analysis.js，第 4 步 v0.3）：出过卡片的文献交给它，第 4、5、6 屏按它的状态画；⑤ 画页面；
    ⑥ 心跳：窗口锁每 2 秒、P14 的时间每 60 秒；关页面时记「已关闭」。
    只加载本仓库 web/vendor/ 里的 pdf.js，不加载任何第三方脚本；路径都是相对的。 */
 
@@ -29,8 +29,8 @@ import { isSelectable, defaultTextModel, priceTableFor, isPeakTime } from "./cor
 /* 网页内部的版本号，跟着开发步的版本走（开发计划第 5 节的分步）。规则：写成 "step<开发步号>-v<主>.<次>"，
    取页面里已经做出来的最高一个开发步和它的版本号；一个开发步升了版本，这里跟着改。只在 ?mock=1 时显示（window.fgm.version），
    普通模式的使用者看不到。改这个数不算改页面，不用单独留快照，跟着同一个开发步的改动一起记。
-   现在：第 4 步 v0.2（归类、缺口、选题的审查修复），所以写 step4-v0.2。 */
-export const APP_VERSION = "step4-v0.2";
+   现在：第 4 步 v0.3（归类、缺口、选题的独立缺陷修订），所以写 step4-v0.3。 */
+export const APP_VERSION = "step4-v0.3";
 
 async function main() {
   const mock = parseMock(location.search);
@@ -65,7 +65,7 @@ async function main() {
   ctx.reader = createReader(ctx);
   ctx.intake = createIntake(ctx);
   ctx.process = createProcessScreen(ctx, { pipeline, model: cardModel });
-  /* 归类、缺口、选题（第 4 步 v0.2）。模型接口和重新请求的参数和第 3 步一样；结果存在本机存储的 state 仓（键 analysis），关页面时随清单一起清除。
+  /* 归类、缺口、选题（第 4 步 v0.3）。模型接口和重新请求的参数和第 3 步一样；结果存在本机存储的 state 仓（键 analysis），关页面时随清单一起清除。
      没有规划提纲和初稿（第 7 步还没有做），所以改确认内容时不弹 P42 的确认 */
   const analysis = createAnalysis({
     model: cardModel,

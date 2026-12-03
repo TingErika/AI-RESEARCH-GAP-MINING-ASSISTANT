@@ -1,5 +1,6 @@
 /* 第 4、5、6 屏共用的小块 HTML（纯函数）：一条证据（文献编号、摘录、页码、核实状态、「查看原文」）、研究思路提示的标识、评分规则表。
-   文字、按钮名照 05-原型/index.html 第 4 至 6 步和 04 的 4.5 至 4.7、P9、P16、P22、P48。所有显示到页面上的文字都经过 escapeHtml。 */
+   文字、按钮名照 05-原型/index.html 第 4 至 6 步和 04 的 4.5 至 4.7、P9、P16、P22、P48。所有显示到页面上的文字都经过 escapeHtml。
+   v0.2（2026-12-03）：无效研究思路出处显示「未核实」，不使用「AI 的推测」标签。 */
 
 import { escapeHtml as esc } from "../core/util.js";
 import { aiTag, AI_TAG, vf } from "./card-view.js";
@@ -23,7 +24,11 @@ export function evidenceHtml(q, { fileId, act = "seeAnalysis", list = "", i = 0,
 }
 
 /* 研究思路提示的标识：「来自某篇文献的做法」（带出处）或「AI 的推测」（P22） */
-export function ideaTag(from) { return from === "doc" ? '<span class="ai-tag src">' + esc(IDEA_FROM_DOC) + "</span>" : '<span class="ai-tag">' + esc(IDEA_AI) + "</span>"; }
+export function ideaTag(from) {
+  if (from === "doc") return '<span class="ai-tag src">' + esc(IDEA_FROM_DOC) + "</span>";
+  if (from === "unverified") return '<span class="ai-tag">未核实</span>';
+  return '<span class="ai-tag">' + esc(IDEA_AI) + "</span>";
+}
 
 export function scoringRuleHtml() {
   return '<details id="scoringRules"><summary>评分规则</summary><table><tbody>' + SCORING_RULE.map(r => "<tr><td><b>" + esc(r[0]) + "</b></td><td>" + esc(r[1]) + "</td></tr>").join("") + "</tbody></table></details>";

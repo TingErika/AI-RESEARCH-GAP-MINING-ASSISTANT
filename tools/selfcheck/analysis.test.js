@@ -166,7 +166,10 @@ test("选题解析和核对：7 项没有空项、分数 1 至 5、摘录存在�
   assert.equal(ts[0].gap.text, "甲");
   assert.equal(ts.filter(t => t.gapId === "g1").length, 2);
   const ideas = resolveIdeas(ts[0], quotes);
-  assert.deepEqual(ideas.map(x => x.from), ["doc", "ai", "ai"], "quote 写了不存在编号的算 AI 的推测");
+  assert.deepEqual(ideas.map(x => x.from), ["doc", "ai", "unverified"], "quote 写了不存在编号的去掉出处并标未核实，不冒充 AI 推测");
+  assert.equal(ideas[2].unverified, true);
+  assert.equal(ideas[2].status, "未核实");
+  assert.equal(ideas[2].quote, null);
   assert.equal(ideas[0].quote.id, ts[0].quoteIds[0]);
   /* 一条缺口最多 2 个：第三个被挤掉 */
   const four = filterTopics(parseTopics(J({ topics: [1, 2, 3].map(() => topicRaw("g1", ["Q1", "Q6", "Q11"])) }), { gaps, quotes }).topics, { quotes, gaps, pairs: [] });

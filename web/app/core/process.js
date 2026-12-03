@@ -1,4 +1,4 @@
-/* 逐篇处理的流程（04 的 TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P8、P10、P32、P34、P37、P38、P39、P48）。 v0.6。
+/* 逐篇处理的流程（04 的 TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P8、P10、P32、P34、P37、P38、P39、P48）。 v0.7。
    这一段只有核心逻辑，没有界面：页面第二段按这里的接口画第 3 屏。
 
    createPipeline({ model, getDoc, clock?, concurrency?, prices?, store?, ocr? }) 返回 p：
@@ -29,7 +29,8 @@
    时间走 clock（测试注入假时钟），不真等；model 是模拟接口，不发真实网络请求。
    时间戳（startedAt 等）用墙钟 now()，显示和存储用；一篇花了多少时间（busyMs）和预计剩余时间用 clock，测试时假时钟能拨。 */
 /* v0.5（2026-12-02，W07 的缺陷）：汇总核对时把截短的摘录（quoteForSummary）一起交给 parseCard，照抄截短文字的算一致、卡片用完整原文。
-   v0.6（2026-12-03）：清空并重来时换成新的调度器，隔离上一轮的事件和尚未派发的请求，避免新一轮全部等待。 */
+   v0.6（2026-12-03）：清空并重来时换成新的调度器，隔离上一轮的事件和尚未派发的请求，避免新一轮全部等待。
+   v0.7（2026-12-03）：处理状态按快照串行存盘，恢复读取先等当前存储的写入队列，避免确认继续后的 running 被旧 stopped 覆盖；空 enqueue 不再写出空白 idle 状态。 */
 
 import { createRunner, createRealClock } from "./runner.js";
 import { buildCardRequest, buildSummaryRequest, buildTranslateRequest, segmentPages, textPages, chunkCards, quoteForSummary, CARD_LIMITS } from "./card-prompt.js";
@@ -53,6 +54,13 @@ export {
 /* 出现这两种失败就整批自动停下（主会话 2026-12-01 代定；04 的 ER08、ER09 写的办法是改 Key、充值以后再试） */
 const AUTO_STOP_KINDS = new Set([FAIL_KINDS.BAD_KEY, FAIL_KINDS.NO_BALANCE]);
 const LOG_LIMIT = 500;
+/* 同一个存储的处理状态写入共用一条队列；同一页面的另一个流程恢复时也等它写完。 */
+const RUN_WRITE_LANES = new WeakMap();
+function runWriteLane(store) {
+  let lane = RUN_WRITE_LANES.get(store);
+  if (!lane) { lane = { tail: Promise.resolve(), active: 0 }; RUN_WRITE_LANES.set(store, lane); }
+  return lane;
+}
 
 const verdict = p => (p.ok ? true : { ok: false, reason: p.reason });
 const docIdOf = taskId => String(taskId || "").split(":")[0];
@@ -138,7 +146,19 @@ export function createPipeline(options = {}) {
   };
 
   /* ---------- 持久化 ---------- */
-  async function persistRun() { if (store) { try { await store.saveRun(run); } catch (e) { console.error("保存处理状态失败：", e); } } }
+  async function persistRun() {
+    if (!store) return;
+    const lane = runWriteLane(store);
+    const snapshot = structuredClone(run);
+    let writing;
+    if (lane.active) writing = lane.tail.then(() => store.saveRun(snapshot));
+    else { try { writing = Promise.resolve(store.saveRun(snapshot)); } catch (e) { writing = Promise.reject(e); } }
+    lane.active++;
+    const tail = writing.catch(() => {});
+    lane.tail = tail;
+    tail.then(() => { lane.active--; });
+    try { await writing; } catch (e) { console.error("保存处理状态失败：", e); }
+  }
   async function persistUsage() { if (store) { try { await store.saveUsage(usage); } catch (e) { console.error("保存用量失败：", e); } } }
   async function persistCard(docId, card) {
     cards[docId] = card;
@@ -345,6 +365,7 @@ export function createPipeline(options = {}) {
   const p = {
     /* 加进清单。list 里每项 { id, name, pageCount, status, ocrPages, excluded } */
     enqueue(list) {
+      if (!Array.isArray(list) || list.length === 0) return 0;
       let added = 0;
       for (const x of list || []) {
         if (!x || x.id == null) continue;
@@ -511,6 +532,8 @@ export function createPipeline(options = {}) {
     /* 页面重新加载以后恢复（TB109：存下来的摘录重新核对一遍）。被打断的篇回到「等待」并排在最前，状态是「已停止」，等页面调 resume */
     async load() {
       if (!store) return { restored: false };
+      const lane = runWriteLane(store);
+      await lane.tail;
       let savedRun = null, savedCards = null, savedUsage = null;
       try { [savedRun, savedCards, savedUsage] = await Promise.all([store.loadRun(), store.loadCards(), store.loadUsage()]); }
       catch (e) { console.error("恢复处理状态失败：", e); return { restored: false, error: String(e?.message || e) }; }

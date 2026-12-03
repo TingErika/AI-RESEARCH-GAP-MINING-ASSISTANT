@@ -4,7 +4,8 @@
    每种请求的 user 消息末尾都是「（JSON）：」加一段 JSON，模拟接口靠这个标记在请求里找输入。
    模型只能引用我们给它的编号：文献用文件名去掉 .pdf（编号），摘录用 Q1、Q2…（只有已核实的摘录才编号）。
    解析分两层：parseXxx 判格式和引用（不合格 → 调用方自动重新请求，P10）；filterXxx 是程序核对（支撑不够的不列出，不算不合格）。
-   v0.2（2026-12-03）：合格候选按总分排序后最多保留 5 个。 */
+   v0.2（2026-12-03）：合格候选按总分排序后最多保留 5 个。
+   v0.3（2026-12-03）：研究思路保留非法 quoteId 供核对；resolveIdeas 去除无效出处并显式标未核实，不再冒充 AI 推测。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese, matchInputQuote } from "./card-parse.js";
 import { GAP_TYPES, TOPIC_FIELDS, MAX_TOPIC_NAME, MAX_CONCLUSIONS, MIN_GAP_DOCS, MIN_TOPIC_QUOTES, MAX_TOPICS_PER_GAP, MAX_TOPICS, IDEA_PARTS, supportScore, totalScore, countSupport } from "./analysis-util.js";
@@ -39,7 +40,7 @@ export function numberQuotes(docs) {
     (d.card?.items || []).forEach((it, i) => {
       if (it.notFound || !it.verified) return;
       const key = docKey(d.name);
-      out.push({ id: "Q" + (out.length + 1), docId: d.id, key, code: codeOf(key), itemIndex: i, item: ITEMS[i] || it.item, text: it.text, quote: it.quote, page: it.page });
+      out.push({ id: "Q" + (out.length + 1), docId: d.id, key, code: codeOf(key), itemIndex: i, item: ITEMS[i] || it.item, text: it.text, quote: it.quote, page: it.page, verified: true });
     });
   }
   return out;
@@ -238,7 +239,7 @@ export function parseTopics(content, { gaps, quotes }) {
     const ideas = IDEA_PARTS.map((name, i) => {
       const it = t.ideas[i] || {};
       const q = it.quote == null ? null : String(it.quote);
-      return { name, text: typeof it.text === "string" ? it.text.trim() : "", quoteId: q && qids.has(q) ? q : null };
+      return { name, text: typeof it.text === "string" ? it.text.trim() : "", quoteId: q || null };
     });
     if (ideas.some(x => !x.text)) return fail("MISSING", "研究思路提示有空项");
     out.push({ gapId: t.gap, ...fields, novelty, value, quoteIds: qs, ideas });
@@ -265,12 +266,16 @@ export function filterTopics(topics, { quotes, gaps, pairs }) {
   out.sort((a, b) => b.total - a.total || String(a.title).localeCompare(String(b.title), "zh-Hans-CN"));
   return out.slice(0, MAX_TOPICS).map((t, i) => ({ ...t, rank: i + 1, id: "c" + (i + 1), gap: gapById[t.gapId] || null }));
 }
-/* 研究思路提示的出处：quoteId 对应一条已核实的摘录就是「来自某篇文献的做法」，否则是「AI 的推测」（P22） */
+/* 研究思路提示的出处：quoteId 对应一条已核实的摘录才是「来自某篇文献的做法」；没填编号的才是「AI 的推测」。
+   填了但不存在或已经未核实的，去掉出处并保留「未核实」状态，不能伪装成 AI 推测（P22、AC64）。 */
 export function resolveIdeas(topic, quotes) {
   const byId = Object.fromEntries((quotes || []).map(q => [q.id, q]));
-  return topic.ideas.map(idea => {
-    const q = idea.quoteId ? byId[idea.quoteId] : null;
-    return { name: idea.name, text: idea.text, from: q ? "doc" : "ai", quote: q || null };
+  return (topic?.ideas || []).map(idea => {
+    const requested = !!idea.quoteId;
+    const q = requested ? byId[idea.quoteId] : null;
+    if (q && q.verified !== false) return { name: idea.name, text: idea.text, from: "doc", quote: q, unverified: false };
+    if (requested) return { name: idea.name, text: idea.text, from: "unverified", quote: null, unverified: true, status: "未核实" };
+    return { name: idea.name, text: idea.text, from: "ai", quote: null, unverified: false };
   });
 }
 
