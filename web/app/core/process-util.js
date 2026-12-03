@@ -1,4 +1,4 @@
-/* 逐篇处理的纯函数和用词常量（从 process.js 拆出来的，process.js 再转出去，调用方不用改）。
+/* 逐篇处理的纯函数和用词常量（v0.2；从 process.js 拆出来，process.js 再转出去）。
    这一段没有流程，只有：状态用词、几句页面原句、排序、预计剩余时间、设置指纹、存储适配器、新建一条记录。
    04 的依据：P2（LOCK_MSG、RESUME_CONFIRM_MSG）、P3（停止继续）、P34（处理状态六种）、P37（页数少的先）、ER10、ER11（页面顶部的原句）。 */
 
@@ -13,12 +13,12 @@ export const RATE_LIMIT_BANNER = "厂商限制了调用次数，正在自动等�
 export const NETWORK_BANNER = "网络断开，网络恢复后自动接着处理";                  /* ER11 */
 export const REMINDER = "处理期间不要关闭页面、不要让电脑休眠";                    /* 4.4 */
 export const LONG_DOC_PAGES = 50;                                                 /* P37：超过 50 页的排最后 */
-/* 需识别的篇在识别功能做好以前的处理状态：「等待」加这一句原因（P34「能带原因的，后面都带一句原因」；主会话 2026-12-01 代定） */
+/* 仅给没有接识别接口的旧调用方使用；正常页面已接逐页识别。 */
 export const OCR_WAIT_REASON = "需要识别，识别功能做好以后再处理";
 /* 还没做完的处理状态 */
 export const UNFINISHED = new Set([PROC.WAIT, PROC.RUN, PROC.OCR, PROC.STOPPED]);
 
-/* 这一篇是不是「在等待但不派给它」：需识别的篇在识别功能做好以前、被取消勾选的篇 */
+/* 不派发的篇：没有识别接口的旧等待路径，或被取消勾选。 */
 export function isBlocked(it) { return !!(it && (it.waitReason || it.excluded)); }
 
 /* 处理顺序（P37）：页数少的先，超过 50 页的排最后；一样多的按文件名 */
@@ -69,5 +69,6 @@ export function newItem(x) {
     startedAt: null, finishedAt: null, busyMs: 0, interrupted: false, verifiedCount: null, translationError: "", rerequestError: "",
     /* 第二段加的：等待的原因（需识别的篇）、是不是需识别的篇、有没有被取消勾选（纳入情况「已剔除」，P34） */
     waitReason: x.waitReason || "", needsOcr: !!x.needsOcr, excluded: !!x.excluded,
+    ocr: x.ocr ? structuredClone(x.ocr) : null,
   };
 }

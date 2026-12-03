@@ -1,4 +1,4 @@
-/* 自测：第 2 步「接真厂商」——厂商配置（vendors.js）、真实请求的拼法和四种错误（model.js 的 createVendorModel，用假的 fetch，不联网）、
+/* 自测（v0.3）：厂商配置与真实请求拼法（用假 fetch，不联网）；v0.3 更新第 5 步完整样本估算与 OCR 配置。
    测试连接的请求和说明（connect.js）、缓存命中的费用（pricing.js）、process.js 的单价表函数 */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -72,17 +72,17 @@ test("预计花费（04 的 P6）：用代码按单价表和每页 token 估计�
   const est = estimateRunCost("deepseek", "deepseek-flash", { peak: false });
   assert.equal(est.isEstimate, true);
   assert.ok(est.low > 1 && est.low < est.high && est.high < 20, est.low + " 至 " + est.high);
-  /* 手算一遍：文字部分 1792 页 × 500 至 800 token × 1 元 + 49 篇 × 600 至 1200 × 4 元；识别部分 157 页 ×（1000 至 2000 × 1 + 1000 至 1800 × 4） */
-  const textLow = (1792 * 500 * 1 + 49 * 600 * 4) / 1e6, textHigh = (1792 * 800 * 1 + 49 * 1200 * 4) / 1e6;
-  const ocrLow = 157 * (1000 * 1 + 1000 * 4) / 1e6, ocrHigh = 157 * (2000 * 1 + 1800 * 4) / 1e6;
-  assert.equal(est.low, Math.round((textLow + ocrLow) * 100) / 100);
-  assert.equal(est.high, Math.round((textHigh + ocrHigh) * 100) / 100);
-  assert.equal(est.parts.length, 2);
-  assert.match(est.note, /这是估算/);
+  /* 当前本地口径：1947 页都进文字卡片，168 页另有图片输入和识别输出；58 篇都计入后续分析。 */
+  assert.deepEqual(est.parts[0].tokens, [1947 * 500, 1947 * 800 + 58 * 750]);
+  assert.deepEqual(est.parts[2].tokens, [168 * 1000, 168 * 2000]);
+  assert.deepEqual(est.parts[3].tokens, [168 * 1000, 168 * 1800]);
+  assert.equal(est.low, 2.01); assert.equal(est.high, 3.65);
+  assert.equal(est.parts.length, 5);
+  assert.match(est.note, /这是估算/); assert.match(est.note, /归类、合并、缺口和选题/);
   assert.equal(estimateSentence(est), "按 58 篇样本、用价格较低的模型估，跑一次大约 " + est.low + " 至 " + est.high + " 元（deepseek-flash，空闲时段单价）");
   assert.equal(estimateRunCost("volcengine", "x"), null);
   assert.equal(estimateSentence(null), null);
-  assert.equal(SAMPLE_58.textPages, 1792);
+  assert.equal(SAMPLE_58.textPages, 1779); assert.equal(SAMPLE_58.totalPages, 1947); assert.equal(SAMPLE_58.ocrPages, 168);
 });
 
 /* ---------- 真实请求的拼法（不联网） ---------- */
@@ -110,7 +110,7 @@ test("拼法：汇总、翻译、归类、缺口、选题也关思考、要 JSON
   assert.deepEqual(mk("summary").response_format, { type: "json_object" });
   assert.deepEqual(mk("translate").thinking, { type: "disabled" });
   /* v0.2：归类、缺口、选题（group、merge、gap、topic）也关思考、要 JSON；没列出的（如 draft）不传 */
-  ["group", "merge", "gap", "topic"].forEach(ph => { assert.deepEqual(mk(ph).thinking, { type: "disabled" }, ph); assert.deepEqual(mk(ph).response_format, { type: "json_object" }, ph); });
+  ["ocr", "group", "merge", "gap", "topic"].forEach(ph => { assert.deepEqual(mk(ph).thinking, { type: "disabled" }, ph); assert.deepEqual(mk(ph).response_format, { type: "json_object" }, ph); });
   assert.equal("thinking" in mk("draft"), false);
   assert.equal("response_format" in mk("draft"), false);
   const on = JSON.parse(buildVendorRequest("deepseek", cfg, { messages: [], meta: { phase: "card" }, thinking: true, json: false }).body);

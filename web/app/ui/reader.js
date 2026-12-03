@@ -1,4 +1,4 @@
-/* 原文栏（04 的 4.9「原文栏」、TB115 的页面部分、P27、P9 第⑤条）。
+/* 原文栏（v0.3；04 的 4.9、TB115、TB201、TB205、P27、P9）。
    点「查看」展开，用 pdf.js 把那一页画出来（文件字节从 IndexedDB 里取）；
    上一页、下一页、放大成整屏、收起。
    给后面步骤用的函数：reader.open({ fileId, page, quote, verified })
@@ -194,7 +194,8 @@ export function createReader(ctx) {
       const task = await getTask(f);
       const doc = await task.promise;
       const painted = await paintInto(host, doc, R.page, Math.min(1400, window.innerWidth - 120));
-      if (R.quote && R.verified && R.page === R.quotePage) {
+      const isOcrPage = f.status === READ_STATUS.NEED_OCR || (f.ocrPages || []).includes(R.page);
+      if (R.quote && R.verified && !isOcrPage && R.page === R.quotePage) {
         const hit = locateQuote(painted.text, R.quote);
         if (hit.found) highlight(painted.hls, painted.items, hit, painted.viewport);
       }

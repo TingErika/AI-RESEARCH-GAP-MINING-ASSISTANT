@@ -1,4 +1,4 @@
-/* 第 3 屏「处理」里一张要点卡片、一条失败说明、一条等待说明的 HTML（纯函数，不做动作；动作在 process-screen.js）。
+/* 第 3 屏的卡片、失败、等待和逐页识别状态 HTML（v0.2；动作在 process-screen.js）。
    文字、按钮名、标识照 05-原型/index.html 第 3 步和 04 的 4.4、TB108、TB109、TB110、P9、P34、P39、P48：
    - 卡片 5 项，每项带原文摘录和页码；「文中未找到」照写、不补写；
    - 每条摘录的核实状态：已核实 / 已核实（识别文字）/ 未核实；
@@ -12,6 +12,7 @@ import { escapeHtml as esc } from "../core/util.js";
 import { CARD_ITEMS, NOT_FOUND } from "../core/card-parse.js";
 import { VERIFY_EXPLANATION, MIN_VERIFIED } from "../core/verify.js";
 import { PROC, PROC_TEXT, OCR_WAIT_REASON } from "../core/process-util.js";
+import { OCR_PAGE, OCR_PAGE_TEXT, ocrProgress } from "../core/ocr.js";
 
 export const AI_TAG = "AI 生成";
 export const AI_TRANSLATE_TAG = "AI 翻译";
@@ -64,6 +65,21 @@ export function itemHtml(item, i, { fileId = "", ocrPages = [] } = {}) {
   return h;
 }
 
+export function ocrDetailsHtml(it) {
+  const p = ocrProgress(it);
+  if (!p.total || !it.ocr) return "";
+  const open = it.proc === PROC.OCR || p.failed ? " open" : "";
+  const rows = Object.values(it.ocr.pages || {}).sort((a, b) => a.page - b.page).map(rec => {
+    const label = OCR_PAGE_TEXT[rec.status] || rec.status;
+    let h = '<li data-ocr-page="' + rec.page + '"><b>第 ' + rec.page + ' 页：' + esc(label) + '</b>' + (rec.simulated ? ' <span class="st ocr">模拟</span>' : "");
+    if (rec.status === OCR_PAGE.FAILED) {
+      h += '<div class="small">' + esc(rec.fail?.message || "这一页没有识别成功") + ' <button type="button" class="tiny" data-act="retryOcrPage" data-id="' + esc(it.id) + '" data-page="' + rec.page + '">重试这一页</button></div>';
+    } else if (rec.text) h += '<div class="small muted">' + esc(rec.text.slice(0, 180)) + (rec.text.length > 180 ? "…" : "") + "</div>";
+    return h + "</li>";
+  }).join("");
+  return '<details class="ocr-pages"' + open + '><summary>识别页进度：已处理 ' + p.settled + ' / ' + p.total + ' 页；成功 ' + p.recognized + ' 页，空白 ' + p.blank + ' 页，失败 ' + p.failed + ' 页</summary><ol>' + rows + '</ol></details>';
+}
+
 /* 整张卡片（已完成的篇） */
 export function cardHtml(it, card, { fileId = "", ocrPages = [] } = {}) {
   let h = '<div class="card" id="card-' + esc(fileId) + '"><div class="hd"><span class="nm">' + esc(it.name) + "</span>" + procBadge(it) + "</div>";
@@ -75,6 +91,7 @@ export function cardHtml(it, card, { fileId = "", ocrPages = [] } = {}) {
   if (verified < MIN_VERIFIED) h += '<div class="box amber small"><b>能用的证据太少</b>：' + esc(TOO_FEW_NOTE) + "</div>";
   if (items.some(x => x.translationAI || x.translationError)) h += '<div class="small muted">' + esc(ENGLISH_NOTE) + "</div>";
   if (it.rerequested) h += '<div class="small muted">' + esc(REREQUEST_NOTE) + (it.rerequestError ? "重新请求出错：" + esc(it.rerequestError) : "") + "</div>";
+  h += ocrDetailsHtml(it);
   h += "</div>";
   return h;
 }
@@ -84,14 +101,14 @@ export function failHtml(it, { canSkip = false, password = false } = {}) {
   const f = it.fail || {};
   let h = '<div class="card fail" id="card-' + esc(it.id) + '"><div class="hd"><span class="nm">' + esc(it.name) + "</span>" + procBadge(it) + "</div>";
   h += '<div class="box red small"><b>处理失败：' + esc(f.title || "处理失败") + "</b><br><span>" + esc(f.message || "") + "</span><br><span>处理办法：" + esc(f.advice || "") + "</span>";
-  h += '<div class="row" style="margin-top:6px"><button type="button" data-act="retry" data-id="' + esc(it.id) + '">重试</button>' + (canSkip ? '<button type="button" data-act="skip" data-id="' + esc(it.id) + '">不带它继续</button>' : "") + "</div></div></div>";
-  return h;
+  h += '<div class="row" style="margin-top:6px"><button type="button" data-act="retry" data-id="' + esc(it.id) + '">重试</button>' + (canSkip ? '<button type="button" data-act="skip" data-id="' + esc(it.id) + '">不带它继续</button>' : "") + "</div></div>";
+  return h + ocrDetailsHtml(it) + "</div>";
 }
 
 /* 还没出卡片、也没失败的一篇（等待、处理中、已停止、等识别） */
 export function pendingHtml(it) {
   return '<div class="card pending" id="card-' + esc(it.id) + '"><div class="hd"><span class="nm">' + esc(it.name) + "</span>" + procBadge(it) + "</div>" +
-    (it.proc === PROC.WAIT && it.waitReason === OCR_WAIT_REASON ? '<div class="box amber small"><b>等待</b>：' + esc(it.waitReason) + "。不算失败，不挡着进入下一步。</div>" : "") + "</div>";
+    (it.proc === PROC.WAIT && it.waitReason === OCR_WAIT_REASON ? '<div class="box amber small"><b>等待</b>：' + esc(it.waitReason) + "。不算失败，不挡着进入下一步。</div>" : "") + ocrDetailsHtml(it) + "</div>";
 }
 
 /* 「已核实」「未核实」是什么意思，写在卡片上方（04 的 P9 第⑥条、P26） */

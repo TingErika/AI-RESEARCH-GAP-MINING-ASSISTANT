@@ -1,4 +1,4 @@
-/* 归类、缺口、选题的流程和状态（04 的 TB112、TB113、TB114、TB116、TB119；4.5 至 4.7、4.10.3 至 4.10.5；P12、P13、P15、P16、P25、P31、P39、P42、ER42、ER49）。
+/* 归类、缺口、选题的流程和状态（v0.3；04 的 TB112 至 TB114、TB116、TB119、TB204；4.5 至 4.7、4.10.3 至 4.10.5）。
    只有核心逻辑，没有界面：页面按这里的接口画第 4、5、6 屏。
 
    createAnalysis({ model, clock?, retryDelaysMs?, maxRetries?, timeoutMs?, store?, prices?, now?, hasKey? }) 返回 a：
@@ -24,7 +24,7 @@
 
 import { createRunner, createRealClock } from "./runner.js";
 import { buildGroupRequest, parseGroups, buildMergeRequest, parseMerges, buildGapRequest, parseGaps, filterGaps, buildTopicRequest, parseTopics, filterTopics, numberQuotes, docKey, codeOf } from "./analysis-prompt.js";
-import { findVersions, sortTopics, pickReps, etaRange, MAX_THEMES, MAX_TOPIC_NAME, MIN_GAP_DOCS, P15_RECALC, ER42_NO_KEY, P31_TOO_FEW, P31_FEW } from "./analysis-util.js";
+import { findVersions, sortTopics, pickReps, etaRange, MAX_THEMES, MAX_CONCLUSIONS, MAX_TOPIC_NAME, MIN_GAP_DOCS, P15_RECALC, ER42_NO_KEY, P31_TOO_FEW, P31_FEW } from "./analysis-util.js";
 import { failureFromError, failureInfo, FAIL_KINDS } from "./failures.js";
 import { emptyUsage, addUsage, usageWithCost, MOCK_PRICES, isPriceTable } from "./pricing.js";
 import { isSimplifiedChinese } from "./card-parse.js";
@@ -165,19 +165,25 @@ export function createAnalysis(options = {}) {
       if (seq !== groupSeq) return S.grouping;
       let { topics, irrelevant } = p.result;
       const merged = [];
-      /* P16：超过 10 个主题，或者只有 1 篇的主题（文献有 3 篇以上时），并进最相近的主题；合并失败就照原样显示 */
-      if (topics.length > MAX_THEMES || (docList().length >= 3 && topics.some(t => t.docs.length === 1))) {
+      /* P16：合法合并可以执行多轮；没有合并、合并失败或达到上限时保留最近一次可用结果。 */
+      let mergeRounds = 0;
+      while (topics.length > 1 && (topics.length > MAX_THEMES || (docList().length >= 3 && topics.some(t => t.docs.length === 1))) && mergeRounds < 20) {
         try {
           const m = await request("merge", () => buildMergeRequest(topics), c => parseMerges(c, topics));
           if (seq !== groupSeq) return S.grouping;
+          if (!m.merges.length) break;
+          const before = topics.length;
           for (const x of m.merges) {
             const from = topics.find(t => t.id === x.from), to = topics.find(t => t.id === x.to);
             if (!from || !to) continue;
-            to.docs.push(...from.docs); to.conclusions.push(...from.conclusions);
+            to.docs.push(...from.docs);
+            to.conclusions = [...to.conclusions, ...from.conclusions].slice(0, MAX_CONCLUSIONS);
             merged.push({ from: from.name, to: to.name, reason: x.reason });
           }
-          topics = topics.filter(t => !m.merges.some(x => x.from === t.id));
-        } catch (e) { if (seq !== groupSeq) return S.grouping; emit("merge-failed", { message: toFailure(e).message }); }
+          topics = topics.filter(t => !m.merges.some(x => x.from === t.id) && t.docs.length);
+          mergeRounds++;
+          if (topics.length === before) break;
+        } catch (e) { if (seq !== groupSeq) return S.grouping; emit("merge-failed", { message: toFailure(e).message }); break; }
       }
       S.grouping = { status: GROUP.DONE, topics, irrelevant, fail: null, merged, at: now() };
       /* 模型标了不相关的：默认剔除，标出原因（P25）；使用者勾回来就算纳入 */

@@ -1,4 +1,4 @@
-/* 入口：启动顺序照原型（打开网页就在第 1 步，不用安装、不用登录）。
+/* 入口（v0.9，第 5 步）：启动、恢复、页级 OCR、归类/缺口/选题与界面接线。
    ① 看网址带不带 ?mock=1；② 打开本机存储，按 P14 方案一决定上一次的清单接着用还是清除；
    ③ 看是不是后开的窗口（ER43）；④ 接上第 3 步的处理流程（恢复处理状态；被刷新打断的接着做）；
    ④b 接上归类、缺口、选题的流程（core/analysis.js，第 4 步 v0.4）：出过卡片的文献交给它，第 4、5、6 屏按它的状态画；⑤ 画页面；
@@ -9,7 +9,7 @@ import { createState, TAB_HEARTBEAT_MS, HEARTBEAT_MS, READONLY_MSG } from "./ui/
 import { createFrame } from "./ui/frame.js";
 import { createIntake } from "./ui/files.js";
 import { renderSettings, initSettings } from "./ui/settings.js";
-import { renderUpload, initUpload } from "./ui/upload.js";
+import { renderUpload, initUpload, uploadEstimate } from "./ui/upload.js";
 import { renderPlaceholder } from "./ui/placeholder.js";
 import { createReader } from "./ui/reader.js";
 import { parseMock, testConnection, initMockBar, parseMockNumbers, mockConfigFromSearch } from "./ui/mock.js";
@@ -24,13 +24,15 @@ import { PROC } from "./core/process-util.js";
 import { READ_STATUS } from "./core/pdf-text.js";
 import { createMockCardModel } from "./core/mock-cards.js";
 import { createModel } from "./core/model.js";
-import { isSelectable, defaultTextModel, priceTableFor, isPeakTime } from "./core/vendors.js";
+import { isSelectable, defaultTextModel, visionModelOf, priceTableFor, isPeakTime } from "./core/vendors.js";
+import { createPdfPageRenderer } from "./core/ocr-browser.js";
+import { StorageFullError } from "./core/store.js";
 
 /* 网页内部的版本号，跟着开发步的版本走（开发计划第 5 节的分步）。规则：写成 "step<开发步号>-v<主>.<次>"，
    取页面里已经做出来的最高一个开发步和它的版本号；一个开发步升了版本，这里跟着改。只在 ?mock=1 时显示（window.fgm.version），
    普通模式的使用者看不到。改这个数不算改页面，不用单独留快照，跟着同一个开发步的改动一起记。
-   现在：第 4 步 v0.4（归类、缺口、选题的独立缺陷修订），所以写 step4-v0.3。 */
-export const APP_VERSION = "step4-v0.4";
+   现在：第 5 步 v0.1（页级 OCR、上传估算、主题概览和对比表）。 */
+export const APP_VERSION = "step5-v0.1";
 
 async function main() {
   const mock = parseMock(location.search);
@@ -53,14 +55,23 @@ async function main() {
   const cardModel = mock
     ? createMockCardModel(ctx.mockScenarios)
     : createModel({ provider: ctx.settings.vendor, apiKey: () => ctx.settings.key, model: currentTextModel });
+  const pageRenderer = createPdfPageRenderer();
+  const processStore = storeAdapter(ctx.store);
+  if (processStore) for (const key of ["saveRun", "saveUsage", "saveCard"]) {
+    const save = processStore[key];
+    processStore[key] = async (...args) => { if (ctx.simulateStorageFull) throw new StorageFullError(new Error("模拟：存储空间不够")); return save(...args); };
+  }
   const pipeline = createPipeline({
     model: cardModel,
     getDoc: id => ctx.loadDoc(id),
-    store: storeAdapter(ctx.store),
+    ocr: pageRenderer,
+    store: processStore,
+    onStorageFull: () => { ctx.S.storageFull = true; frame.renderTop(); },
     concurrency: numbers.concurrency ?? undefined,
     retryDelaysMs: numbers.retryDelaySec != null ? [numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000] : undefined,
     timeoutMs: numbers.timeoutSec != null ? numbers.timeoutSec * 1000 : undefined,
     prices: mock ? undefined : () => priceTableFor(ctx.settings.vendor, currentTextModel(), { peak: isPeakTime(ctx.settings.vendor) }),
+    visionPrices: mock ? undefined : () => priceTableFor(ctx.settings.vendor, visionModelOf(ctx.settings.vendor), { peak: isPeakTime(ctx.settings.vendor) }),
   });
   ctx.reader = createReader(ctx);
   ctx.intake = createIntake(ctx);
@@ -163,6 +174,8 @@ async function main() {
     analysisState: () => analysis.state(),
     card: id => pipeline.card(id),
     mock: { scenarios: ctx.mockScenarios, numbers },
+    getEstimate: () => uploadEstimate(ctx),
+    ocrStats: () => pageRenderer.stats(),
     openReader: opts => ctx.reader.open(opts),
     async docText(id, page) {
       const d = await ctx.loadDoc(id);

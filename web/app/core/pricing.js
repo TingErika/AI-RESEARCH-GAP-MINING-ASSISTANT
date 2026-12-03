@@ -1,4 +1,4 @@
-/* 用量和费用记账（04 的 TB107、P48 第⑤条：翻译的费用计入实际用量）。
+/* 用量和费用记账（v0.3；04 的 TB107、TB201、TB203、P48：翻译与 OCR 都计入实际用量）。
    用量从模型返回的内容里取（usage.inputTokens / outputTokens），每次请求记一笔，按篇累计、再总计。
    费用按单价表算：单价表 = { label, inputPerMillion, outputPerMillion }（每百万 token 多少元）。
    单价表是 null（厂商没有选、没有单价）时不显示编造的价格，写「还没有算」（和第 1 步的写法一致）。
@@ -31,6 +31,9 @@ export function addUsage(a, b) {
   };
   /* 缓存命中的 token 数：两边都没有时不加这个字段，老调用方对照形状不受影响 */
   if (x.cacheHitTokens || y.cacheHitTokens) out.cacheHitTokens = (x.cacheHitTokens || 0) + (y.cacheHitTokens || 0);
+  if (x.ocrInputTokens || y.ocrInputTokens) out.ocrInputTokens = (x.ocrInputTokens || 0) + (y.ocrInputTokens || 0);
+  if (x.ocrOutputTokens || y.ocrOutputTokens) out.ocrOutputTokens = (x.ocrOutputTokens || 0) + (y.ocrOutputTokens || 0);
+  if (x.ocrCacheHitTokens || y.ocrCacheHitTokens) out.ocrCacheHitTokens = (x.ocrCacheHitTokens || 0) + (y.ocrCacheHitTokens || 0);
   return out;
 }
 
@@ -47,8 +50,13 @@ export function costOf(inputTokens, outputTokens, prices, cacheHitTokens) {
 }
 
 /* 用量加上费用：{ ...usage, costYuan, costText }。没有单价表时 costYuan 是 null，costText 写「还没有算」 */
-export function usageWithCost(usage, prices) {
-  const costYuan = costOf(usage.inputTokens, usage.outputTokens, prices, usage.cacheHitTokens);
+export function usageWithCost(usage, prices, visionPrices = null) {
+  let costYuan;
+  if (usage.ocrInputTokens || usage.ocrOutputTokens) {
+    const text = costOf((usage.inputTokens || 0) - (usage.ocrInputTokens || 0), (usage.outputTokens || 0) - (usage.ocrOutputTokens || 0), prices, (usage.cacheHitTokens || 0) - (usage.ocrCacheHitTokens || 0));
+    const ocr = costOf(usage.ocrInputTokens, usage.ocrOutputTokens, visionPrices, usage.ocrCacheHitTokens);
+    costYuan = text == null || ocr == null ? null : text + ocr;
+  } else costYuan = costOf(usage.inputTokens, usage.outputTokens, prices, usage.cacheHitTokens);
   return { ...usage, costYuan, costText: costYuan == null ? NO_PRICE_TEXT : costYuan };
 }
 

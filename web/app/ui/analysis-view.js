@@ -1,4 +1,4 @@
-/* 第 4、5、6 屏共用的小块 HTML（纯函数）：一条证据（文献编号、摘录、页码、核实状态、「查看原文」）、研究思路提示的标识、评分规则表。
+/* 第 4、5、6 屏共用的小块 HTML（v0.3）：证据、识别文字核实状态、研究思路标识、评分规则。
    文字、按钮名照 05-原型/index.html 第 4 至 6 步和 04 的 4.5 至 4.7、P9、P16、P22、P48。所有显示到页面上的文字都经过 escapeHtml。
    v0.2（2026-12-03）：无效研究思路出处显示「未核实」，不使用「AI 的推测」标签。 */
 
@@ -10,7 +10,7 @@ import { codeOf, docKey } from "../core/analysis-prompt.js";
 export { aiTag, AI_TAG };
 export const AI_SCORE_TAG = "AI 评分";
 export const AI_SCORE_NOTE = "分数是模型和程序按规则打的，只能当参考。";
-export const VERIFY_NOTE = "「已核实」只表示这句话出自原文，不表示它一定支撑这条结论。";
+export const VERIFY_NOTE = "「已核实」只表示这句话出自原文（识别页是出自识别出的文字），不表示它一定支撑这条结论。";
 
 /* 文献的编号（文件名去掉 .pdf 后开头的编号，如 W01）；没有编号的用文件名 */
 export function shortName(name) { const k = docKey(name); const c = codeOf(k); return c && c !== k ? c : k; }
@@ -19,7 +19,7 @@ export function docLabel(name) { return "[" + esc(shortName(name)) + "] " + esc(
 /* 一条证据：q 是 analysis-prompt.js 编号表里的一条（quote、page、docId、key），fileId 是原文栏要的 */
 export function evidenceHtml(q, { fileId, act = "seeAnalysis", list = "", i = 0, ocrPages = [] } = {}) {
   if (!q) return "";
-  const isOcr = (ocrPages || []).includes(q.page);
+  const isOcr = q.verifyBy === "ocr" || (ocrPages || []).includes(q.page);
   return '<div class="it">' + docLabel(q.key) + '<span class="ex">' + esc(q.quote) + '</span><span class="meta">' + vf(true, isOcr) + " · 第 " + esc(q.page) + ' 页 · <button type="button" class="tiny" data-act="' + act + '" data-id="' + esc(fileId || q.docId) + '" data-page="' + esc(q.page) + '" data-quote="' + esc(q.quote) + '" data-list="' + esc(list) + '" data-i="' + i + '">查看原文</button></span></div>';
 }
 

@@ -1,4 +1,4 @@
-/* 浏览器自测的场景：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+/* 浏览器自测的场景（v0.9，第 5 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
@@ -9,6 +9,8 @@
    F-03 回归在 finished 刚出现时记录 DOM disabled 和事件计数，只 jsClick 一次进入确认，不用 clickUntil 重试。
    查看原文（文件、页码和标亮都核对）、改了归类只重算后半段、疑似同一版本的标记、上传屏只能查看、各种出错场景各一次、「AI 生成」标识；
    生成中和重算中的按钮都取真实中间状态，不用恒真断言；另走一遍低证据提示和不相关文献恢复。
+   O 段（v0.9）：N17 扫描件与 N06/A9 文字文献真实经 pdf.js 逐页画 PNG、模拟 vision 识别，核停继续/刷新去重/识别原文不标亮并走到候选选题；
+   另走空白+单页失败、整篇失败重试和存储不足。所有模型响应都是模拟，普通模式 fetch 仍为 0。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
@@ -74,6 +76,13 @@ async function clickUntil(page, sel, cond, tries = 3, ms = 5000) {
     await page.wait(250);
   }
   return !!(await page.waitFor(cond, 300, 100));
+}
+async function checkFileUntil(page, id, value) {
+  for (let i = 0; i < 3; i++) {
+    await page.check('tr[data-file="' + id + '"] input[type=checkbox]', value);
+    if (await page.waitFor("window.fgm.getState().files.some(function(f){ return f.id === " + JSON.stringify(id) + " && f.checked === " + value + "; })", 3000, 50)) return true;
+  }
+  return false;
 }
 /* 「清空并重来」→ 第 1 步 → 测试连接 → 下一步到第 2 步 */
 async function resetToStep2(page) {
@@ -200,7 +209,7 @@ export async function run(page, env) {
   check("打不开的两篇没有「查看原文」", !(await page.eval("!!document.querySelector('tr[data-file=\"" + enc.id + "\"] [data-act=\"see\"]')")) && !(await page.eval("!!document.querySelector('tr[data-file=\"" + gar.id + "\"] [data-act=\"see\"]')")));
   check("少于 20 篇时提示「文献少于 20 篇，缺口和选题的依据可能偏少」", has(await text(page, "#step2"), "文献少于 20 篇，缺口和选题的依据可能偏少"));
   const estText = await page.eval("(document.querySelector('#step2 .box:not(.amber)') || {}).textContent || ''");
-  check("预计费用和预计用时写「暂时估不出来」，没有编数字", has(estText, "暂时估不出来") && !has(estText, " 元") && !has(estText, "分钟"));
+  check("预计费用和预计用时按实际页数给出范围；模拟金额明确写测试用假单价", has(estText, "预计费用") && /约 \d+(\.\d+)? 至 \d+(\.\d+)? 元/.test(estText) && has(estText, "分钟") && has(estText, "测试用假单价") && has(estText, "不会真实扣费"), estText.slice(0, 220));
   check("有全文的 2 篇（能读出文字 + 带密码不算）：只有 1 篇可用，所以「开始分析」不可点，写「至少要有 2 篇有全文的文献才能找缺口」", (await page.eval("document.querySelector('[data-act=\"start\"]').disabled")) && has(await text(page, "#step2"), "至少要有 2 篇有全文的文献才能找缺口"));
   await page.clips("08-upload-boundaries", 1400);
 
@@ -271,7 +280,17 @@ export async function run(page, env) {
   check("W08 写「有 1 页需识别」", w08.status === "能读出文字" && w08.ocrPageCount === 1);
   check("每条都有指纹", s.files.every(f => /^[0-9a-f]{64}$/.test(f.sha256)));
   const step2 = await text(page, "#step2");
-  check("「需识别」那一段只写原因，没有编造的钱和时间", has(step2, "9 篇读不出文字，标为「需识别」") && has(step2, "每一页都是图片，或者读出来的文字是乱码") && has(step2, "共 168 页") && !has(step2, "大约要多花") && !has(step2, " 元"));
+  const uploadTextParts = { reason: has(step2, "9 篇读不出文字，标为「需识别」"), why: has(step2, "每一页都是图片，或者读出来的文字是乱码"), pages: has(step2, "共 168 页"), extra: has(step2, "预计多约"), timeCompare: has(step2, "总预计用时由约"), cost: /约 \d+(\.\d+)? 至 \d+(\.\d+)? 元/.test(step2), image: has(step2, "图片输入"), analysis: has(step2, "归类、合并、找缺口、出选题"), mockPrice: has(step2, "测试用假单价") };
+  check("「需识别」写明原因、168 页及多花费用/时间；总估算含五类分项和假单价说明", Object.values(uploadTextParts).every(Boolean), JSON.stringify(uploadTextParts) + " | " + step2.slice(-900));
+  const est58 = await page.eval("window.fgm.getEstimate()");
+  const unchecked58 = [];
+  for (const f of s.files.filter(f => f.status === "需识别")) unchecked58.push(await checkFileUntil(page, f.id, false));
+  const estNoOcr = await page.eval("window.fgm.getEstimate()");
+  check("真实点击取消勾选 9 篇扫描件：预计费用和时间都变小；重新勾选后恢复", est58.ok && estNoOcr.ok && unchecked58.every(Boolean) && estNoOcr.counts.ocrPages === 1 && estNoOcr.cost.high < est58.cost.high && estNoOcr.minutes.high < est58.minutes.high, JSON.stringify({ before: [est58.cost, est58.minutes], after: [estNoOcr.cost, estNoOcr.minutes] }));
+  const rechecked58 = [];
+  for (const f of s.files.filter(f => f.status === "需识别")) rechecked58.push(await checkFileUntil(page, f.id, true));
+  check("9 篇扫描件重新勾选后，勾选状态和估算恢复到原值", rechecked58.every(Boolean) && (await page.eval("window.fgm.getEstimate()")).counts.ocrPages === est58.counts.ocrPages, JSON.stringify(rechecked58));
+  s = await st(page);
   check("「开始分析」可以点", !(await page.eval("document.querySelector('[data-act=\"start\"]').disabled")));
   const clips = await page.clips("10-upload-58", 1400);
   check("长页面截图实际生成 " + clips.names.length + " 段（还要逐张看）", clips.full > 0 && clips.names.length === Math.ceil(clips.full / 1400), "页面高 " + clips.full);
@@ -481,7 +500,7 @@ export async function run(page, env) {
   s = await st(page);
   const t3 = await text(page, "#step3");
   check("点「开始分析」进第 3 屏「处理」：开始处理，有「停止处理」，写「已处理 N 篇 / 共 N 篇」「预计剩余时间」；「下一步」不可点，旁边写「还差：还有 N 篇在处理」", s.step === 3 && s.maxStep === 3 && s.foot[2] === false && has(s.foot[3], "还差：还有") && has(t3, "停止处理") && has(t3, "已处理") && has(t3, "共 6 篇") && has(t3, "预计剩余时间") && !has(t3, "开发步"), s.foot[3] + " | " + t3.slice(0, 60));
-  check("第 3 屏有提醒语「处理期间不要关闭页面、不要让电脑休眠」（原句）和「正在识别的篇」这一项（现在没有识别功能，照实写）", has(t3, "处理期间不要关闭页面、不要让电脑休眠") && has(t3, "正在识别的篇：没有。") && !has(t3, "识别中"));
+  check("第 3 屏有提醒语「处理期间不要关闭页面、不要让电脑休眠」（原句）和真实识别状态；本批没有扫描页时写没有", has(t3, "处理期间不要关闭页面、不要让电脑休眠") && has(t3, "正在识别的篇：没有。") && !has(t3, "这一版还没有识别功能"));
   check("要点卡片区域有一处「AI 生成」标识和「处理完一篇显示一篇，可以先翻看。」；核实状态的解释文字在卡片上方", (await page.eval("Array.from(document.querySelectorAll('#step3 .row .ai-tag')).filter(function(e){ return e.textContent === 'AI 生成'; }).length")) === 1 && has(t3, "处理完一篇显示一篇，可以先翻看。") && has(t3, "「已核实」只表示这句话出自原文（识别页是出自识别出的文字），不表示它一定支撑这条结论。"));
   await page.shot("25-step3-running.png");
   const fin1 = await waitRun(page, "r.status === 'finished'", 60000);
@@ -625,7 +644,7 @@ export async function run(page, env) {
   check("出错的篇在那一篇上标出「失败」，有中文说明和处理办法、「重试」；第一回失败没有「不带它继续」的按钮", [cA2, cB2, cW07, cG, cE].every(c => has(c, "失败") && has(c, "处理失败：") && has(c, "处理办法：") && has(c, "重试")) && skipBtns0 === 0, "不带它继续的按钮 " + skipBtns0 + " 个 | " + [cA2, cB2, cW07, cG, cE].map(c => c.indexOf("处理失败：") >= 0 && c.indexOf("处理办法：") >= 0).join(",") + " | " + cE.slice(0, 160));
   check("TB118 四种出错在篇目上各有中文说明和处理办法：Key 无效见 J5；网络断开「网络断开。自动重新请求 3 次仍不通，网络恢复后才能接着处理」；调用次数超限「厂商限制了调用次数，正在自动等待」；文件损坏「文件不完整，或者不是有效的 PDF，打不开，做不了要点卡片。」", has(cB2, "网络断开") && has(cB2, "自动重新请求 3 次仍不通，网络恢复后才能接着处理") && has(cB2, "检查网络") && has(cW07, "调用次数超限") && has(cW07, "厂商限制了调用次数，正在自动等待") && has(cW07, "不用手动重新请求") && has(cG, "文件损坏") && has(cG, "文件不完整，或者不是有效的 PDF，打不开，做不了要点卡片。") && has(cG, "可以「重试」；仍失败可以取消勾选，或者不带它继续"), (cB2 + " || " + cW07 + " || " + cG).slice(0, 300));
   check("带密码的篇也有说明「这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。」和处理办法", has(cE, "带密码") && has(cE, "这篇 PDF 设了打开密码，读不出文字，做不了要点卡片。") && has(cE, "回到「上传」给这一篇填密码再「重试」"), cE.slice(0, 120));
-  check("需识别的篇（N17）：处理状态「等待」加原因「需要识别，识别功能做好以后再处理」，不算失败、不计入剩余，这一步不受它挡", fN17.proc === "wait" && fN17.waitReason === "需要识别，识别功能做好以后再处理" && fN17.fail === null && r4.ocrWaiting === 1 && r4.failed === 5 && has(cN17, "等待") && has(cN17, "需要识别，识别功能做好以后再处理") && has(await text(page, "#ocrLine"), "需识别的 1 篇在等待：N17"), cN17.slice(0, 100) + " | failed " + r4.failed + " ocrWaiting " + r4.ocrWaiting);
+  check("需识别的 N17 现在真实渲染并模拟识别 24 页后出卡片；不影响其它 5 篇的失败处理", fN17.proc === "done" && fN17.ocrProgress.recognized === 24 && fN17.ocrProgress.failed === 0 && r4.done === 1 && r4.ocrWaiting === 0 && r4.failed === 5 && has(cN17, "已核实（识别文字）") && has(cN17, "模拟"), cN17.slice(0, 100) + " | done " + r4.done + " failed " + r4.failed);
   check("限流时页面顶部说明「厂商限制了调用次数，正在自动等待」（ER10），网络断开时「网络断开，网络恢复后自动接着处理」（ER11），并且自动降了并发（现在 " + r4.concurrency + "）", w4.seen.some(t => has(t, "厂商限制了调用次数，正在自动等待")) && w4.seen.some(t => has(t, "网络断开，网络恢复后自动接着处理")) && r4.concurrency < 3, w4.seen.join(" || "));
   check("还有没重试过的失败篇：「下一步」不可点，旁边写「还差：5 篇失败了，点「重试」，或者「不带它继续」」", s.foot[2] === false && has(s.foot[3], "还差：5 篇失败"), s.foot[3]);
   await page.shot("35-step3-failures.png");
@@ -713,6 +732,118 @@ export async function run(page, env) {
   const clips6 = await page.clips("40-step3-scenarios", 1400);
   check("场景批量的长页面截图实际生成 " + clips6.names.length + " 段（还要逐张看）", clips6.full > 0 && clips6.names.length === Math.ceil(clips6.full / 1400), "页面高 " + clips6.full);
 
+  /* ================= O. 第 5 步：真实 pdf.js 渲染 + 模拟逐页 OCR，直到候选选题（TB201 至 TB205） ================= */
+  {
+    check("O 段：清空并重来、测试连接、回到上传", await resetToStep2(page));
+    await setMock(page, { file: "N17:rate_limit", global: "", delay: "150" });
+    const filesO = await upload(page, samples, ["N17", "N06", "A9"]);
+    const estO = await page.eval("window.fgm.getEstimate()");
+    check("OCR 小样本：N17 24 页整篇识别，N06/A9 为文字页；上传估算使用实际 43 页和 24 个识别页", filesO.length === 3 && estO.ok && estO.counts.pages === 43 && estO.counts.ocrPages === 24 && estO.mock, JSON.stringify(estO.counts));
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+    const sawOcr = await waitRun(page, "r.items.some(function(i){ return /^N17[^0-9]/.test(i.name) && i.proc === 'ocr' && i.ocrProgress && i.ocrProgress.settled >= 1; })", 30000);
+    const rendersO = await page.eval("window.fgm.ocrStats()");
+    check("N17 显示真实「识别中」和页级进度；pdf.js 已实际画出清晰 PNG（不是本地冒充文字识别）", sawOcr && rendersO.length >= 1 && rendersO.every(r => r.width >= 1000 && r.height >= 1000 && r.bytes > 10000) && has(await text(page, "#ocrLine"), "N17") && /已处理 \d+ \/ 24 页/.test(await text(page, "#ocrLine")), JSON.stringify(rendersO.slice(0, 2)) + " | " + await text(page, "#ocrLine"));
+    await page.shot("54-ocr-running.png");
+    const beforeStopO = itemOf(await RUN(page), "N17");
+    await clickUntil(page, '[data-act="stop"]', "window.fgm.getRun().status === 'stopped'", 2, 5000);
+    await waitRun(page, "r.status === 'stopped' && r.inflight === 0", 20000);
+    const stoppedO1 = (await RUN(page)).requests;
+    await page.wait(900);
+    const stoppedO2 = (await RUN(page)).requests;
+    const stoppedPagesO = itemOf(await RUN(page), "N17").ocrProgress.settled;
+    check("OCR 停止后不再发新请求，已识别页保留；继续后从缺失页接着做", stoppedO1 === stoppedO2 && stoppedPagesO >= 1 && stoppedPagesO < 24, "requests " + stoppedO1 + " → " + stoppedO2 + "；pages " + stoppedPagesO);
+    await clickUntil(page, '[data-act="resume"]', "['running','finished'].includes(window.fgm.getRun().status)", 2, 5000);
+    await waitRun(page, "r.status === 'finished' || ((((r.items.find(function(i){ return /^N17[^0-9]/.test(i.name); }) || {}).ocrProgress || {}).settled || 0) >= Math.min(24, " + (stoppedPagesO + 2) + "))", 30000);
+    await waitSaved(page);
+    const beforeReloadO = itemOf(await RUN(page), "N17");
+    const successAttemptsO = Object.fromEntries(Object.entries(beforeReloadO.ocr.pages).filter(([, r]) => ["done", "blank"].includes(r.status)).map(([n, r]) => [n, r.attempts]));
+    await page.reload(800);
+    await page.waitFor(READY, 20000);
+    await page.wait(500);
+    await setMock(page, { file: "N17:rate_limit", global: "", delay: "50" });
+    check("OCR 处理到一半刷新：自动接着做，已保存页和文字仍在", (await toasts(page)).some(t => has(t, "接着处理没做完")) && !!itemOf(await RUN(page), "N17").ocr && itemOf(await RUN(page), "N17").ocrProgress.settled >= Object.keys(successAttemptsO).length, (await toasts(page)).join(" / "));
+    await waitRun(page, "r.status === 'finished'", 120000);
+    await page.wait(300);
+    const doneRunO = await RUN(page), doneO = itemOf(doneRunO, "N17");
+    const noRepeatO = Object.entries(successAttemptsO).every(([n, a]) => doneO.ocr.pages[n].attempts === a);
+    check("OCR 刷新恢复不重复已成功页；N17 24 页与 N06/A9 都完成，识别摘录为「已核实（识别文字）」", doneRunO.done === 3 && doneRunO.failed === 0 && doneO.proc === "done" && doneO.ocrProgress.recognized === 24 && noRepeatO && doneRunO.cards[doneO.id].items.every(x => x.status === "已核实（识别文字）"), "done " + doneRunO.done + "；noRepeat=" + noRepeatO + "；OCR " + JSON.stringify(doneO.ocrProgress));
+    await page.shot("55-ocr-restored.png");
+    await clickUntil(page, '#card-' + doneO.id + ' [data-act="seeQuote"]', "document.getElementById('reader').classList.contains('open') && window.fgm.getState().reader.fileId === '" + doneO.id + "' && !!document.querySelector('#pageView canvas')", 2, 10000);
+    const readerO = (await st(page)).reader;
+    check("识别页「查看原文」：跳到对应 PDF 页但不标亮，提示识别可能有错", readerO.highlights === 0 && readerO.verified === true && has(await text(page, "#readerNote"), "识别可能有错，请对照原图"), JSON.stringify(readerO));
+    await page.shotRect("#reader", "56-ocr-reader.png");
+    await page.click("#readerClose");
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 5000);
+    await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
+    const groupedO = await page.eval("window.fgm.getAnalysis()");
+    check("含扫描件的小样本进入确认：三篇都纳入，主题名称/代表文献/结论和页码齐全", groupedO.included.length === 3 && groupedO.topics.length >= 1 && groupedO.topics.every(t => t.reps.length <= 3 && t.conclusions <= 3) && has(await text(page, "#step4"), "N17"), JSON.stringify(groupedO.topics));
+    await clickUntil(page, '[data-act="analysisConfirm"]', "window.fgm.getState().step === 5", 2, 5000);
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    await page.wait(300);
+    const gapsO = await page.eval("window.fgm.getAnalysis()"), step5O = await text(page, "#step5");
+    check("扫描件证据进入主题概览、对比表和缺口；识别来源标识保留到第 5 屏", gapsO.gaps.length >= 1 && has(step5O, "主题概览") && has(step5O, "对比表") && has(step5O, "已核实（识别文字）") && (await page.eval("document.querySelectorAll('#step5 details.tb').length")) >= 1, "gaps " + gapsO.gaps.length);
+    await page.shot("57-ocr-step5.png");
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 6", 2, 5000);
+    const topicsO = await page.eval("window.fgm.getAnalysis()");
+    check("真实点击走完含扫描件的小样本直到候选选题", topicsO.phase === "done" && topicsO.topicList.length >= 1 && has(await text(page, "#step6"), "候选选题"), "候选 " + topicsO.topicList.length);
+    await page.shot("58-ocr-step6.png");
+
+    /* 空白 + 单页失败：整篇可用页和失败率仍合格，所以出卡片；只重试失败页 */
+    await resetToStep2(page);
+    await setMock(page, { file: "", global: "ocr-mixed", delay: "0" });
+    await upload(page, samples, ["N17", "N06"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 2, 5000);
+    await waitRun(page, "r.status === 'finished'", 120000);
+    await page.wait(300);
+    const mixedRun = await RUN(page), mixed = itemOf(mixedRun, "N17");
+    check("模拟 OCR 空白和单页失败：第 2 页写「本页无文字」，第 3 页单独列失败，其余页保留并出卡片", mixed.proc === "done" && mixed.ocr.pages[2].text === "本页无文字" && mixed.ocr.pages[3].status === "failed" && mixed.ocrProgress.recognized === 22 && has(await cardOf(page, "N17"), "本页无文字") && (await page.eval("!!document.querySelector('#card-" + mixed.id + " [data-act=\"retryOcrPage\"][data-page=\"3\"]')")), JSON.stringify(mixed.ocrProgress));
+    await page.shot("59-ocr-mixed.png");
+    const blankAttempts = mixed.ocr.pages[2].attempts, rendersBlank = (await page.eval("window.fgm.ocrStats()")).filter(r => r.page === 2).length;
+    await setMock(page, { global: "" });
+    await clickUntil(page, '#card-' + mixed.id + ' [data-act="retryOcrPage"][data-page="3"]', "window.fgm.getRun().items.find(function(i){ return i.id === '" + mixed.id + "'; }).ocr.pages[3].status === 'done'", 2, 10000);
+    await waitRun(page, "r.status === 'finished'", 30000);
+    const mixedRetried = itemOf(await RUN(page), "N17");
+    check("点「重试这一页」只补第 3 页；空白页和成功页没有重新渲染或请求", mixedRetried.ocr.pages[2].attempts === blankAttempts && mixedRetried.ocr.pages[3].status === "done" && (await page.eval("window.fgm.ocrStats()")).filter(r => r.page === 2).length === rendersBlank, "page2 attempts " + blankAttempts);
+
+    /* 整篇阈值失败：前 5 页失败，第 6 页起仍保留；整篇重试不重复这些成功页 */
+    await resetToStep2(page);
+    await setMock(page, { file: "", global: "ocr-whole-fail", delay: "0" });
+    await upload(page, samples, ["N17", "N06"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 2, 5000);
+    await waitRun(page, "r.status === 'finished'", 120000);
+    await page.wait(300);
+    const wholeRun = await RUN(page), whole = itemOf(wholeRun, "N17");
+    check("模拟整篇失败：24 页中 5 页失败 >20%，整篇标失败并写阈值，N06 不受影响", whole.proc === "fail" && whole.fail.kind === "ocr_failed" && whole.ocrProgress.failed === 5 && has(await cardOf(page, "N17"), "超过 20%") && itemOf(wholeRun, "N06").proc === "done", JSON.stringify(whole.ocrProgress));
+    await page.shot("60-ocr-whole-failed.png");
+    await setMock(page, { global: "" });
+    await clickUntil(page, '#step3 [data-act="retry"][data-id="' + whole.id + '"]', "window.fgm.getRun().items.find(function(i){ return i.id === '" + whole.id + "'; }).proc === 'done'", 2, 10000);
+    await waitRun(page, "r.status === 'finished'", 30000);
+    /* 读取重试后的当前运行快照，逐页核对原成功页的 attempts。 */
+    const wholeRetried = itemOf(await RUN(page), "N17");
+    check("整篇重试后的实际页状态：19 个原成功页未重复，24 页最终都有识别文字", wholeRetried.proc === "done" && Array.from({ length: 19 }, (_, i) => i + 6).every(n => wholeRetried.ocr.pages[n].attempts === 1) && wholeRetried.ocrProgress.recognized === 24, JSON.stringify(wholeRetried.ocrProgress));
+
+    /* 单页超时：模拟 180 秒规则由网址缩成 1 秒，自动三次重试后只失败这一页 */
+    await resetToStep2(page);
+    await setMock(page, { file: "N17:ocr-timeout", global: "", delay: "0" });
+    await upload(page, samples, ["N17", "N06"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 2, 5000);
+    await waitRun(page, "r.status === 'finished'", 120000);
+    const timeoutItem = itemOf(await RUN(page), "N17");
+    check("模拟 OCR 单页超时：自动重新请求 3 次后第 2 页标 timeout，其余 23 页和 N06 照常", timeoutItem.proc === "done" && timeoutItem.ocr.pages[2].attempts === 4 && timeoutItem.ocr.pages[2].fail.kind === "timeout" && timeoutItem.ocrProgress.recognized === 23, JSON.stringify(timeoutItem.ocr.pages[2]));
+    await page.shot("61-ocr-timeout.png");
+
+    /* 识别中存储不足：页面原有提示必须出现，停止保存不丢已保存结果 */
+    await resetToStep2(page);
+    await setMock(page, { file: "", global: "", delay: "200" });
+    await upload(page, samples, ["N17", "N06"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 2, 5000);
+    await waitRun(page, "r.items.some(function(i){ return /^N17[^0-9]/.test(i.name) && i.ocrProgress && i.ocrProgress.settled >= 1; })", 30000);
+    await page.check("#mockStorage", true);
+    check("OCR 中模拟存储空间不够：出现既有顶部提示，不再声称新页已经保存", await page.waitFor("window.fgm.getState().storageFull === true", 30000) && has(await text(page, "#topMsg"), STORAGE), await text(page, "#topMsg"));
+    await page.shot("62-ocr-storage-full.png");
+    await page.check("#mockStorage", false);
+  }
+
   /* ---- 通用占位模板在第 4 至 7 号标题下的文字（实际第 4 至 6 屏已接真界面）；页面文字里没有「开发步」；来回走 ---- */
   const phAll = await page.eval("(async function(){ var m = await import('/app/ui/placeholder.js'); return [4,5,6,7].map(function(n){ return m.renderPlaceholder({ S: { started: true, files: [] } }, n); }); })()");
   check("通用占位模板在 4 个标题下都写「这一步还没有做」，没有「开发步」这类字（不冒充实际第 4 至 6 屏）", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
@@ -728,20 +859,21 @@ export async function run(page, env) {
 
   /* ================= N. 第 4 步「归类、缺口、选题」（04 的 4.5 至 4.7、TB112 至 TB114、TB116、TB119；P12、P13、P15、P16、P17、P18、P19、P25、P32、ER42、ER49）================= */
   /* 从第 3 步处理完走到第 6 步出选题：归类确认、每条缺口 2 篇以上支撑、选题数量和各项、查看原文、改了归类只重算后半段、疑似同一版本的标记、出错场景各一次、AI 生成标识。
-     用 5 篇样本（N17 需识别，在等待，不进归类）：A3、N06 中文，W01、W02 是同一研究的两个版本 */
+     用 5 篇样本；N17 的识别主线在 O 段单独核，本段开始前取消勾选它，保持同版本研究的既有构造：A3、N06 中文，W01、W02 是同一研究的两个版本 */
   {
     const okN = await resetToStep2(page);
     check("第 4 步：清空并重来、测试连接、回到第 2 步", okN);
     const filesN = await upload(page, samples, ["N17", "A3", "N06", "W01", "W02"]);
     check("第 4 步：加了 5 篇样本（N17 需识别，A3、N06 中文，W01、W02 同一研究的两个版本）", filesN.length === 5, filesN.map(f => f.name.slice(0, 3) + ":" + f.status).join(" "));
+    await checkFileUntil(page, filesN.find(f => /^N17/.test(f.name)).id, false);
     await setMock(page, { file: "", global: "", delay: "0" });
     await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
     const wN = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 150000);
     await page.wait(300);
     const rN = wN.r;
-    const readyN = rN.status === "finished" && rN.done === 4 && itemOf(rN, "N17")?.proc === "wait" && itemOf(rN, "N17").waitReason === "需要识别，识别功能做好以后再处理";
+    const readyN = rN.status === "finished" && rN.done === 4 && !itemOf(rN, "N17");
     const readyInfo = "status " + rN.status + " done " + rN.done + " failed " + rN.failed + " total " + rN.total + " items " + (rN.items || []).map(i => i.name.slice(0, 3) + ":" + i.procText).join(",") + " step " + (await st(page)).step + " toasts " + JSON.stringify(await toasts(page)) + " mock " + JSON.stringify(await page.eval("window.fgm.mock.scenarios"));
-    check("第 4 步：处理结束，4 篇出了卡片、N17 需识别在等待", readyN, readyInfo);
+    check("第 4 步：处理结束，4 篇出了卡片；N17 已在本段明确取消勾选，由 O 段核识别主线", readyN, readyInfo);
     if (!readyN) throw new Error("N 段前置条件失败，停止后续连锁检查：" + readyInfo);
     /* 处理一结束就自动归类 */
     const grouped = await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
@@ -811,6 +943,19 @@ export async function run(page, env) {
     await page.shot("43-step5-gaps.png");
     const clips5 = await page.clips("44-step5-gaps", 1400);
     check("第 5 屏的长页面截图实际生成 " + clips5.names.length + " 段（还要逐张看）", clips5.full > 0 && clips5.names.length === Math.ceil(clips5.full / 1400) && clips5.names.every(n => /^44-step5-gaps-\d+\.png$/.test(n)), "页面高 " + clips5.full + "；文件 " + clips5.names.join("、"));
+
+    const themeIds = await page.eval("Array.from(document.querySelectorAll('#themeFilter option')).slice(1).map(function(o){ return o.value; })");
+    const themeResults = [];
+    for (const id of themeIds.slice(0, 2)) {
+      await page.setSelect("#themeFilter", id); await page.wait(250);
+      const expected = (await page.eval("window.fgm.getAnalysis()")).topics.find(t => t.id === id);
+      themeResults.push(await page.eval("document.getElementById('drawer').classList.contains('on') && document.querySelectorAll('#drawerBody tbody tr').length === " + expected.count));
+      await page.click("#drawerClose");
+    }
+    check("主题筛选真实选择两个主题：文献清单各只显示该主题的篇数", themeIds.length >= 2 && themeResults.length === 2 && themeResults.every(Boolean), JSON.stringify(themeResults));
+    await page.setSelect("#themeFilter", ""); await page.click("#drawerClose");
+    const tableShape = await page.eval("Array.from(document.querySelectorAll('#step5 details.tb')).every(function(d){ var t=d.querySelector('table'); return t && Array.from(t.querySelectorAll('thead th')).slice(1).map(function(x){return x.textContent;}).join('|') === '研究问题|数据或材料|方法|主要结论' && Array.from(t.querySelectorAll('tbody tr')).every(function(r){ var c=Array.from(r.querySelectorAll('td')); return c.length === 5 && c.slice(1).every(function(x){ return x.textContent.includes('文中未找到') || (/第 \\d+ 页/.test(x.textContent) && x.querySelector('[data-act=\"seeAnalysis\"]')); }); }); })");
+    check("对比表固定四个内容列、每篇一行；有摘录的格都有页码和查看原文，文中未找到保留", tableShape && (await page.eval("document.querySelectorAll('#step5 details.tb').length")) >= 1, "");
 
     /* 查看原文：不能只查栏打开了，还要核到所点文献、页码、原句和真实标亮 */
     const evN = await page.eval("(function(){ var b = document.querySelector('#step5 [data-act=\"seeAnalysis\"]'); return b ? { id: b.dataset.id, page: Number(b.dataset.page), quote: b.dataset.quote } : null; })()");
@@ -1085,7 +1230,7 @@ async function sweepAll(page, check) {
       out.push(key + '@' + seen[key] + ' ' + (el.textContent || el.value || '').trim().slice(0, 14));
     });
     return out; })()`;
-  const sig = () => page.eval("JSON.stringify({ len: document.body.innerHTML.length, toasts: document.querySelectorAll('#toasts .toast').length, st: window.fgm.getState(), modal: document.getElementById('modal').classList.contains('on'), drawer: document.getElementById('drawer').classList.contains('on'), max: document.getElementById('readerMax').classList.contains('on'), reader: document.getElementById('reader').classList.contains('open') })");
+  const sig = () => page.eval("JSON.stringify({ len: document.body.innerHTML.length, toasts: document.querySelectorAll('#toasts .toast').length, details: Array.from(document.querySelectorAll('details')).map(function(d){ return d.open; }), st: window.fgm.getState(), modal: document.getElementById('modal').classList.contains('on'), drawer: document.getElementById('drawer').classList.contains('on'), max: document.getElementById('readerMax').classList.contains('on'), reader: document.getElementById('reader').classList.contains('open') })");
   /* 每点一个以前先把页面恢复原样：关掉弹层、抽屉、放大、原文栏，回到这一屏；
      上一轮点掉的勾选框重新勾上（不勾回来的话「开始分析」会变成不可点，枚举时在、点时找不到）；
      「模拟存储空间不够」去掉（勾着的话后面的动作都存不进去） */
@@ -1107,12 +1252,14 @@ async function sweepAll(page, check) {
       const k = item.split(" ")[0];
       await cleanup(step);
       await page.wait(250);
+      const testingButton = step === 1 && /^test#/.test(k);
+      if (testingButton) await page.setSelect("#mockTest", "net");
       const before = await sig();
       page.takeFileChoosers();
       const found = await page.eval("(" + ENUM + ")(" + JSON.stringify(k) + ")");
       if (!found) { dead.push("第 " + step + " 屏 " + item + "（枚举时在，点的时候找不到）"); continue; }
       let clicked = false;
-      try { clicked = await page.click('[data-sweep-now]'); } catch (e) { clicked = false; }
+      try { clicked = found.id.startsWith("summary") ? await page.eval("(function(){ var el=document.querySelector('[data-sweep-now]'); if (!el) return false; el.click(); return true; })()") : await page.click('[data-sweep-now]'); } catch (e) { clicked = false; }
       await page.eval("document.querySelectorAll('[data-sweep-now]').forEach(function(e){ e.removeAttribute('data-sweep-now'); })");
       if (clicked === "disabled") continue;
       /* 点完以后 1 秒内每 50 毫秒看一次页面有没有变（有的动作先变一下再变回来，例如「正在测试…」） */
@@ -1124,6 +1271,11 @@ async function sweepAll(page, check) {
       n++;
       done.push("第 " + step + " 屏 " + item);
       if (!changed && !chooser && !focused) dead.push("第 " + step + " 屏 " + item);
+      if (testingButton) {
+        await page.setSelect("#mockTest", "");
+        await page.click('[data-act="test"]');
+        await page.waitFor("window.fgm.getState().tested === true", 5000, 100);
+      }
     }
     await cleanup(step);
   }

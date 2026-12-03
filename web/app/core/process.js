@@ -1,4 +1,4 @@
-/* 逐篇处理的流程（04 的 TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P8、P10、P32、P34、P37、P38、P39、P48）。 v0.7。
+/* 逐篇处理的流程（04 的 TB107 至 TB110、TB118、TB120、TB201；P2、P3、P8 至 P10、P32、P34、P37 至 P39、P48）。 v0.8。
    这一段只有核心逻辑，没有界面：页面第二段按这里的接口画第 3 屏。
 
    createPipeline({ model, getDoc, clock?, concurrency?, prices?, store?, ocr? }) 返回 p：
@@ -21,8 +21,9 @@
      p.on(fn) / p.events             事件
      p.whenIdle()                    发出去的请求都返回、并且没有在处理的篇时结束
 
-   第二段（主会话 2026-12-01 代定）加的两处：①需识别的篇不算失败，处理状态「等待」加一句原因，不挡着这一步结束；
-   ②出现第一篇因 Key 无效或余额不足失败时整批自动停下（「已停止」加原因，不再发新的请求），改好以后点「继续处理」时这些篇接着做。
+   第 5 步起：有 renderPage 与 model.vision 时，整篇扫描件和部分缺文字页都逐页识别、逐页保存；失败页不覆盖其它页，
+   重试和刷新只补失败或缺失页。没有识别接口时仍保留旧的「等待」兼容路径。
+   出现第一篇因 Key 无效或余额不足失败时整批自动停下（「已停止」加原因，不再发新的请求），改好以后点「继续处理」时这些篇接着做。
    一次请求交给 runner.js：超时、报错、限流、不合格都自动重新请求最多 3 次（间隔 10、30、60 秒），限流时并发减半（P38、TB120）。
    一篇：取文字 → 分段（一段直接出卡片；多段每段抽要点再逐级汇总，P8）→ 解析并按 P10 判合格 → 每条摘录按 P9 核实 →
         已核实不到 3 条自动重新请求一次，仍不到就标「能用的证据太少」（P39）→ 英文摘录翻译（P48）→ 存卡片 → 已完成。
@@ -30,7 +31,8 @@
    时间戳（startedAt 等）用墙钟 now()，显示和存储用；一篇花了多少时间（busyMs）和预计剩余时间用 clock，测试时假时钟能拨。 */
 /* v0.5（2026-12-02，W07 的缺陷）：汇总核对时把截短的摘录（quoteForSummary）一起交给 parseCard，照抄截短文字的算一致、卡片用完整原文。
    v0.6（2026-12-03）：清空并重来时换成新的调度器，隔离上一轮的事件和尚未派发的请求，避免新一轮全部等待。
-   v0.7（2026-12-03）：处理状态按快照串行存盘，恢复读取先等当前存储的写入队列，避免确认继续后的 running 被旧 stopped 覆盖；空 enqueue 不再写出空白 idle 状态。 */
+   v0.7（2026-12-03）：处理状态按快照串行存盘，恢复读取先等当前存储的写入队列，避免确认继续后的 running 被旧 stopped 覆盖；空 enqueue 不再写出空白 idle 状态。
+   v0.8（2026-12-04）：页级 OCR、并行与页状态恢复；卡片恢复时先合并已存识别文字。 */
 
 import { createRunner, createRealClock } from "./runner.js";
 import { buildCardRequest, buildSummaryRequest, buildTranslateRequest, segmentPages, textPages, chunkCards, quoteForSummary, CARD_LIMITS } from "./card-prompt.js";
@@ -41,6 +43,7 @@ import { emptyUsage, addUsage, usageWithCost, MOCK_PRICES, isPriceTable } from "
 import { READ_STATUS } from "./pdf-text.js";
 import { StorageFullError } from "./store.js";
 import { formatDuration } from "./util.js";
+import { OCR_PAGE, buildOcrRequest, ensureOcrState, parseOcrResponse, requiredOcrPages, mergeOcrDoc, ocrProgress, recoverOcrState, resetFailedOcrPages } from "./ocr.js";
 /* 用词常量和纯函数在 process-util.js（第二段拆出去的）；这里原样再转出去，调用方（页面、自测）还是从 process.js 拿 */
 import {
   RUN_STATUS, RUN_STATUS_TEXT, PROC, PROC_TEXT, LOCK_MSG, RESUME_CONFIRM_MSG, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER, LONG_DOC_PAGES,
@@ -74,13 +77,15 @@ export function createPipeline(options = {}) {
   const clock = options.clock || createRealClock();
   const now = options.now || (() => Date.now());
   const getDoc = options.getDoc;
-  const ocr = options.ocr && typeof options.ocr.recognize === "function" ? options.ocr : null;
+  const ocr = options.ocr && (typeof options.ocr.recognize === "function" || typeof options.ocr.renderPage === "function") ? options.ocr : null;
   const limits = { ...CARD_LIMITS, ...(options.limits || {}) };
   /* 单价表：传了就用传的；没传时模拟接口用测试用假单价，真实模式没有厂商就是 null（不显示编造的价格）。
      v0.4（第 2 步）：prices 也可以是一个函数（每次算费用时再调用，返回单价表或 null），真实模式下厂商和模型停止后可以改，高峰、空闲时段也会变 */
   const priceNow = () => (typeof options.prices === "function" ? options.prices() : options.prices);
   const prices = isPriceTable(options.prices) ? options.prices : (options.model.provider === "mock" ? MOCK_PRICES : null);
   const priceTable = () => { const p = priceNow(); return isPriceTable(p) ? p : prices; };
+  const visionPrices = isPriceTable(options.visionPrices) ? options.visionPrices : (options.model.provider === "mock" ? MOCK_PRICES : null);
+  const visionPriceTable = () => { const p = typeof options.visionPrices === "function" ? options.visionPrices() : options.visionPrices; return isPriceTable(p) ? p : visionPrices; };
   const store = options.store || null;
 
   const runnerOptions = {
@@ -101,6 +106,8 @@ export function createPipeline(options = {}) {
   const events = [];
   let active = 0;                                          /* 正在处理（含等重新请求）的篇数 */
   let banner = "";
+  let storageFull = false;
+  const taskPages = new Map();
 
   /* ---------- 事件 ---------- */
   function emit(type, data = {}) {
@@ -115,7 +122,12 @@ export function createPipeline(options = {}) {
     r.on(e => {
       if (r !== runner) return;
       const id = docIdOf(e.id);
-      if (e.type === "attempt") { const it = run.items[id]; if (it) it.requestAttempts = (it.requestAttempts || 0) + 1; }
+      if (e.type === "attempt") {
+        const it = run.items[id];
+        if (it) it.requestAttempts = (it.requestAttempts || 0) + 1;
+        const page = taskPages.get(e.id);
+        if (it && page != null && it.ocr?.pages?.[page]) it.ocr.pages[page].attempts = (it.ocr.pages[page].attempts || 0) + 1;
+      }
       if (e.type === "retry") {
         (usage.perDoc[id] ||= emptyUsage()).retries++;
         if (e.kind === "rate_limit") setBanner(RATE_LIMIT_BANNER);
@@ -126,52 +138,68 @@ export function createPipeline(options = {}) {
   }
   listenRunner(runner);
 
-  /* ---------- 记账：每次请求的用量从模型返回的内容里取 ---------- */
-  const metered = {
-    async chat(request) {
-      let res;
-      try { res = await options.model.chat(request); }
-      catch (e) { if (e?.network) setBanner(NETWORK_BANNER); throw e; }
-      const id = request?.meta?.docId;
-      if (id != null && res?.usage) {
-        const add = { inputTokens: res.usage.inputTokens || 0, outputTokens: res.usage.outputTokens || 0, requests: 1, elapsedMs: res.elapsedMs || 0, retries: 0 };
-        if (res.usage.cacheHitTokens) add.cacheHitTokens = res.usage.cacheHitTokens;   /* 输入里缓存命中的 token（真实厂商才有），单价不同 */
-        usage.perDoc[id] = addUsage(usage.perDoc[id] || emptyUsage(), add);
-        usage.total = addUsage(usage.total, add);
-        emit("usage", { docId: id, phase: request.meta.phase, add });
-        await persistUsage();
+  /* ---------- 记账：文字和看图请求都按接口返回的 token 计数 ---------- */
+  async function meter(kind, request) {
+    let res;
+    try { res = await options.model[kind](request); }
+    catch (e) { if (e?.network) setBanner(NETWORK_BANNER); throw e; }
+    const id = request?.meta?.docId;
+    if (id != null && res?.usage) {
+      const add = { inputTokens: res.usage.inputTokens || 0, outputTokens: res.usage.outputTokens || 0, requests: 1, elapsedMs: res.elapsedMs || 0, retries: 0 };
+      if (res.usage.cacheHitTokens) add.cacheHitTokens = res.usage.cacheHitTokens;
+      if (kind === "vision" && request.meta.phase === "ocr") {
+        add.ocrInputTokens = add.inputTokens;
+        add.ocrOutputTokens = add.outputTokens;
+        if (res.usage.cacheHitTokens) add.ocrCacheHitTokens = res.usage.cacheHitTokens;
       }
-      return res;
-    },
-  };
+      usage.perDoc[id] = addUsage(usage.perDoc[id] || emptyUsage(), add);
+      usage.total = addUsage(usage.total, add);
+      emit("usage", { docId: id, phase: request.meta.phase, add });
+      await persistUsage();
+    }
+    return res;
+  }
+  const metered = { chat: request => meter("chat", request), vision: request => meter("vision", request) };
 
   /* ---------- 持久化 ---------- */
+  function noteStorageFull(e) {
+    storageFull = true;
+    try { options.onStorageFull?.(e); } catch { /* 页面提示失败不影响停止保存 */ }
+    emit("storage-full", { message: failureInfo(FAIL_KINDS.STORAGE_FULL).message });
+    if (run.status === RUN_STATUS.RUNNING) p.stop();
+  }
   async function persistRun() {
-    if (!store) return;
+    if (!store || storageFull) return !storageFull;
     const lane = runWriteLane(store);
     const snapshot = structuredClone(run);
     let writing;
-    if (lane.active) writing = lane.tail.then(() => store.saveRun(snapshot));
+    if (lane.active) writing = lane.tail.then(() => storageFull ? false : store.saveRun(snapshot));
     else { try { writing = Promise.resolve(store.saveRun(snapshot)); } catch (e) { writing = Promise.reject(e); } }
     lane.active++;
     const tail = writing.catch(() => {});
     lane.tail = tail;
     tail.then(() => { lane.active--; });
-    try { await writing; } catch (e) { console.error("保存处理状态失败：", e); }
+    try { await writing; return true; }
+    catch (e) { if (isStorageFull(e)) noteStorageFull(e); else console.error("保存处理状态失败：", e); return false; }
   }
-  async function persistUsage() { if (store) { try { await store.saveUsage(usage); } catch (e) { console.error("保存用量失败：", e); } } }
+  async function persistUsage() {
+    if (!store || storageFull) return;
+    try { await store.saveUsage(usage); }
+    catch (e) { if (isStorageFull(e)) noteStorageFull(e); else console.error("保存用量失败：", e); }
+  }
   async function persistCard(docId, card) {
     cards[docId] = card;
     if (!store) return;
     try { await store.saveCard(docId, card); emit("card-saved", { docId }); }
-    catch (e) { if (isStorageFull(e)) throw e; console.error("保存卡片失败：", e); }
+    catch (e) { if (isStorageFull(e)) { noteStorageFull(e); throw e; } console.error("保存卡片失败：", e); }
   }
 
   /* ---------- 一次请求（交给 runner：超时、报错、限流、不合格自动重新请求，P38、P10） ---------- */
   /* 返回解析好的结果；失败抛 TaskError（kind：timeout、error、rate_limit、invalid、bad_key、no_balance） */
-  async function requestTask(it, phase, exec, validate, extract) {
+  async function requestTask(it, phase, exec, validate, extract, page = null) {
     if (dropped(it)) throw Object.assign(new Error("这篇文献已不在本次处理中"), { retryable: false });
-    const taskId = it.id + ":" + phase + ":" + (++it.reqSeq);
+    const taskId = it.id + ":" + phase + (page == null ? "" : ":" + page) + ":" + (++it.reqSeq);
+    if (page != null) taskPages.set(taskId, page);
     const r = await runner.add({ id: taskId, kind: phase === "draft" ? "draft" : "card", run: exec, validate });
     if (!r.ok) { if (r.error && typeof r.error === "object") r.error.phase = phase; throw r.error; }
     return extract(r.result);
@@ -228,7 +256,7 @@ export function createPipeline(options = {}) {
       p.stop();
     }
   }
-  /* 回到「等待」：不带原因的是排队等着做；带原因的是需识别的篇，识别功能做好以前不派给它 */
+  /* 回到「等待」：带原因的是没有识别接口的旧兼容路径。 */
   function waitItem(it, reason = "", needsOcr = false) {
     it.proc = PROC.WAIT;
     it.waitReason = reason;
@@ -244,6 +272,62 @@ export function createPipeline(options = {}) {
   }
   const makeCard = (it, doc, segs) => (segs.length === 1 ? requestCard(it, doc, segs[0]) : summarizePath(it, doc, segs));
 
+  async function recognizePage(it, doc, page) {
+    ensureOcrState(it);
+    const rec = it.ocr.pages[page];
+    if (rec.status === OCR_PAGE.DONE || rec.status === OCR_PAGE.BLANK) return;
+    rec.status = OCR_PAGE.RUNNING;
+    rec.fail = null;
+    emit("ocr-page", { docId: it.id, page, status: rec.status, progress: ocrProgress(it, doc) });
+    if (!await persistRun()) throw new StorageFullError(new Error("识别页状态没有保存"));
+    try {
+      const rendered = await ocr.renderPage(doc, page);
+      const image = typeof rendered === "string" ? rendered : rendered?.dataUrl;
+      if (!image) throw Object.assign(new Error("这一页没有画出图片"), { kind: "error" });
+      const parsed = await requestTask(it, "ocr", ({ signal }) => {
+        const req = buildOcrRequest({ docId: it.id, name: it.name, page, pageCount: it.pageCount, image });
+        return metered.vision({ ...req, signal });
+      }, res => {
+        const v = parseOcrResponse(res);
+        return v.ok ? true : { ok: false, reason: v.reason };
+      }, res => parseOcrResponse(res), page);
+      rec.status = parsed.status;
+      rec.text = parsed.text;
+      rec.fail = null;
+      rec.simulated = options.model.provider === "mock";
+    } catch (e) {
+      rec.status = OCR_PAGE.FAILED;
+      rec.text = "";
+      rec.fail = toFailure(e, it, "ocr");
+      if (AUTO_STOP_KINDS.has(rec.fail.kind)) {
+        emit("ocr-page", { docId: it.id, page, status: rec.status, fail: rec.fail, progress: ocrProgress(it, doc) });
+        await persistRun();
+        throw e;
+      }
+    }
+    emit("ocr-page", { docId: it.id, page, status: rec.status, fail: rec.fail, progress: ocrProgress(it, doc) });
+    if (!await persistRun()) throw new StorageFullError(new Error("识别文字没有保存"));
+  }
+
+  async function recognizePages(it, original) {
+    ensureOcrState(it);
+    const required = requiredOcrPages(it);
+    const pending = required.filter(page => ![OCR_PAGE.DONE, OCR_PAGE.BLANK].includes(it.ocr.pages[page]?.status));
+    let cursor = 0, fatal = null;
+    const worker = async () => {
+      while (cursor < pending.length && !fatal) {
+        const page = pending[cursor++];
+        try { await recognizePage(it, original, page); } catch (e) { fatal ||= e; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, pending.length) }, worker));
+    if (fatal) throw fatal;
+    const doc = mergeOcrDoc(original, it);
+    const progress = ocrProgress(it, original);
+    if (progress.wholeFailure) throw Object.assign(new Error(progress.reason), { kind: FAIL_KINDS.OCR_FAILED, reason: progress.reason });
+    return doc;
+  }
+
   async function processItem(it) {
     it.proc = PROC.RUN;
     const t0 = clock.now();
@@ -256,15 +340,20 @@ export function createPipeline(options = {}) {
       if (!doc) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.NO_DOC)); }
       if (doc.status === READ_STATUS.BROKEN) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.BROKEN)); }
       if (doc.status === READ_STATUS.LOCKED) { finishBusy(); return failItem(it, failureInfo(FAIL_KINDS.PASSWORD)); }
-      if (doc.status === READ_STATUS.NEED_OCR) {
-        /* 识别要等第 5 步：接口是 ocr.recognize(doc, { signal }) → { pages: [{ page, text }] }（也接受直接给页数组）。
-           没有识别接口时不按失败处理：处理状态「等待」加一句原因，不算失败，也不挡着这一步结束（主会话 2026-12-01 代定，04 的 P34、4.4） */
+      const needsOcr = doc.status === READ_STATUS.NEED_OCR || requiredOcrPages(it).length > 0;
+      if (needsOcr) {
         if (!ocr) return waitItem(it, OCR_WAIT_REASON, true);
-        it.proc = PROC.OCR; emit("ocr", { docId: it.id });
-        const pages = await requestTask(it, "ocr", ({ signal }) => ocr.recognize(doc, { signal }),
-          v => (Array.isArray(v?.pages) || Array.isArray(v) ? true : { ok: false, reason: "识别结果里没有页" }),
-          v => (Array.isArray(v) ? v : v.pages));
-        doc = { ...doc, pages: (doc.pages || []).map(p => pages.find(x => x.page === p.page) || p) };
+        it.needsOcr = true;
+        it.proc = PROC.OCR;
+        emit("ocr", { docId: it.id, progress: ocrProgress(it, doc) });
+        if (typeof ocr.renderPage === "function" && typeof options.model.vision === "function") {
+          doc = await recognizePages(it, doc);
+        } else if (typeof ocr.recognize === "function") {
+          const pages = await requestTask(it, "ocr", ({ signal }) => ocr.recognize(doc, { signal }),
+            v => (Array.isArray(v?.pages) || Array.isArray(v) ? true : { ok: false, reason: "识别结果里没有页" }),
+            v => (Array.isArray(v) ? v : v.pages));
+          doc = { ...doc, pages: (doc.pages || []).map(p => pages.find(x => x.page === p.page) || p) };
+        } else return waitItem(it, OCR_WAIT_REASON, true);
         it.proc = PROC.RUN;
       }
       const pages = textPages(doc);
@@ -308,13 +397,15 @@ export function createPipeline(options = {}) {
       emit("done", { docId: it.id, verified: it.verifiedCount, tooFewEvidence: card.tooFewEvidence, segments: it.segments });
     } catch (e) {
       finishBusy();
-      failItem(it, toFailure(e, it, "card"));
+      failItem(it, toFailure(e, it, it.proc === PROC.OCR ? "ocr" : "card"));
+    } finally {
+      try { await ocr?.release?.(it.id); } catch { /* 渲染资源释放失败不影响已保存文字 */ }
     }
   }
 
   /* ---------- 排队和调度 ---------- */
   const items = () => Object.values(run.items);
-  /* 下一个要做的：等待中的、派得到的（需识别的篇在识别功能做好以前、取消勾选的篇都不派） */
+  /* 下一个要做的：等待中的、派得到的（旧识别等待和取消勾选的不派） */
   function nextWait() {
     const list = sortByPages(items().filter(it => it.proc === PROC.WAIT && !isBlocked(it)));
     /* 刷新或停止时被打断的那些篇排在最前（「从没做完的那一篇接着做」） */
@@ -379,8 +470,9 @@ export function createPipeline(options = {}) {
         }
         const it = newItem(x);
         it.proc = run.status === RUN_STATUS.FINISHED ? PROC.NEW : PROC.WAIT;
-        /* 需识别的篇：识别功能没有以前按「等待」加原因显示，不派给它 */
-        if (x.status === READ_STATUS.NEED_OCR && !ocr) { it.waitReason = OCR_WAIT_REASON; it.needsOcr = true; }
+        /* 新接口识别整篇和部分页；只有没有可用接口时才保留旧等待路径 */
+        it.needsOcr = x.status === READ_STATUS.NEED_OCR || (x.ocrPages || []).length > 0;
+        if (it.needsOcr && !ocr) it.waitReason = OCR_WAIT_REASON;
         run.items[x.id] = it;
         added++;
       }
@@ -411,7 +503,7 @@ export function createPipeline(options = {}) {
       run.stoppedAt = now();
       pushPause();
       runner.stop();
-      for (const it of items()) if (it.proc === PROC.RUN) { it.proc = PROC.STOPPED; it.interrupted = true; }
+      for (const it of items()) if (it.proc === PROC.RUN || it.proc === PROC.OCR) { it.proc = PROC.STOPPED; it.interrupted = true; }
       emit("stopped", { done: items().filter(i => i.proc === PROC.DONE).length });
       persistRun();
       settle();
@@ -434,7 +526,7 @@ export function createPipeline(options = {}) {
       closePause();
       run.status = RUN_STATUS.RUNNING;
       run.interrupted = false;
-      for (const it of items()) if (it.proc === PROC.STOPPED) it.proc = PROC.RUN;
+      for (const it of items()) if (it.proc === PROC.STOPPED) it.proc = it.ocr && ocrProgress(it).remaining > 0 ? PROC.OCR : PROC.RUN;
       runner.resume();
       emit("resumed", {});
       schedule();
@@ -447,10 +539,31 @@ export function createPipeline(options = {}) {
       if (!it) return { ok: false, reason: "没有这一篇" };
       if (it.proc !== PROC.FAIL) return { ok: false, reason: "这一篇不是失败状态" };
       it.retries++;
+      resetFailedOcrPages(it);
       resetItem(it);
       emit("retry", { docId: id, retries: it.retries });
       if (run.status === RUN_STATUS.FINISHED) {
         /* 结束到重试之间的时间不算处理时间 */
+        run.pauses.push({ start: run.finishedAt ?? now(), startC: run.finishedC ?? clock.now(), end: now(), endC: clock.now() });
+        run.status = RUN_STATUS.RUNNING;
+        run.finishedAt = null;
+      }
+      if (run.status === RUN_STATUS.RUNNING) schedule();
+      persistRun();
+      return { ok: true, pending: run.status === RUN_STATUS.STOPPED ? "stopped" : "" };
+    },
+    /* 只补某一个失败页；其它成功页和空白页不重发。已有卡片会在这页补齐后重新核实。 */
+    retryOcrPage(id, page) {
+      const it = run.items[id];
+      if (!it || ![PROC.DONE, PROC.FAIL].includes(it.proc)) return { ok: false, reason: "这一篇现在正在处理，或没有可重试的识别页" };
+      const rec = it.ocr?.pages?.[page];
+      if (!rec || rec.status !== OCR_PAGE.FAILED) return { ok: false, reason: "这一页不是识别失败状态" };
+      resetFailedOcrPages(it, page);
+      if (it.proc === PROC.FAIL) return p.retry(id);
+      it.retries++;
+      resetItem(it);
+      emit("retry-ocr-page", { docId: id, page: Number(page) });
+      if (run.status === RUN_STATUS.FINISHED) {
         run.pauses.push({ start: run.finishedAt ?? now(), startC: run.finishedC ?? clock.now(), end: now(), endC: clock.now() });
         run.status = RUN_STATUS.RUNNING;
         run.finishedAt = null;
@@ -538,24 +651,29 @@ export function createPipeline(options = {}) {
       try { [savedRun, savedCards, savedUsage] = await Promise.all([store.loadRun(), store.loadCards(), store.loadUsage()]); }
       catch (e) { console.error("恢复处理状态失败：", e); return { restored: false, error: String(e?.message || e) }; }
       if (savedUsage?.total) usage = { total: { ...emptyUsage(), ...savedUsage.total }, perDoc: savedUsage.perDoc || {} };
-      let reverified = 0;
-      for (const [id, c] of Object.entries(savedCards || {})) {
-        const doc = await getDoc(id).catch(() => null);
-        cards[id] = doc ? verifyCard(c, doc) : { ...c, reverified: false };
-        if (doc) reverified++;
-      }
       if (savedRun?.items) {
         run = { ...freshRun(), ...savedRun, pauses: [], log: [] };
         run.items = Object.fromEntries(Object.entries(run.items).map(([id, it]) => [id, { ...newItem(it), ...it }]));
         let unfinished = 0;
-        /* 存下来时正在处理的，是被刷新打断的（页面回来后接着做，4.4）；存下来时已经停止的（手动停的、自动停的）保持停止 */
+        /* running 页是刷新时没存下最终结果的页，恢复为等待；done/blank 页原样保留。 */
         const wasRunning = run.status === RUN_STATUS.RUNNING;
         for (const it of Object.values(run.items)) {
-          if (UNFINISHED.has(it.proc) && !isBlocked(it)) { unfinished++; if (it.proc === PROC.RUN || it.proc === PROC.STOPPED) { it.proc = PROC.WAIT; it.interrupted = true; } }
+          recoverOcrState(it);
+          if (UNFINISHED.has(it.proc) && !isBlocked(it)) {
+            unfinished++;
+            if ([PROC.RUN, PROC.OCR, PROC.STOPPED].includes(it.proc)) { it.proc = PROC.WAIT; it.interrupted = true; }
+          }
         }
         if (unfinished && run.status !== RUN_STATUS.IDLE) { run.status = RUN_STATUS.STOPPED; run.interrupted = wasRunning; pushPause(); }
         else if (!unfinished && run.status !== RUN_STATUS.IDLE) run.status = RUN_STATUS.FINISHED;
         recomputeOrder();
+      }
+      let reverified = 0;
+      for (const [id, c] of Object.entries(savedCards || {})) {
+        const raw = await getDoc(id).catch(() => null);
+        const doc = raw && run.items[id]?.ocr ? mergeOcrDoc(raw, run.items[id]) : raw;
+        cards[id] = doc ? verifyCard(c, doc) : { ...c, reverified: false };
+        if (doc) reverified++;
       }
       const unfinished = items().filter(it => UNFINISHED.has(it.proc) && !isBlocked(it)).length;
       emit("loaded", { unfinished, reverified });
@@ -568,16 +686,25 @@ export function createPipeline(options = {}) {
       const done = counted.filter(it => it.proc === PROC.DONE);
       const processing = counted.filter(it => [PROC.RUN, PROC.OCR, PROC.STOPPED].includes(it.proc)).length;
       const waiting = counted.filter(it => it.proc === PROC.WAIT && !it.waitReason).length;
-      /* 需识别的篇：在等待，但识别功能做好以前不派给它（不算失败，也不算剩余） */
+      /* 旧兼容路径：没有识别接口的篇保持等待，不算失败或剩余。 */
       const ocrWaiting = counted.filter(it => it.proc === PROC.WAIT && !!it.waitReason).length;
       const remaining = processing + waiting;
       const measured = done.filter(it => it.busyMs > 0);
       const avgMs = measured.length ? measured.reduce((s, it) => s + it.busyMs, 0) / measured.length : 0;
       const etaMs = estimateEtaMs({ done: measured.length, remaining, avgMs, concurrency: runner.concurrency });
+      const ocrParts = counted.map(it => ({ it, value: ocrProgress(it) })).filter(x => x.value.total > 0);
+      const ocr = {
+        active: counted.filter(it => it.proc === PROC.OCR).map(it => it.id),
+        total: ocrParts.reduce((n, x) => n + x.value.total, 0),
+        settled: ocrParts.reduce((n, x) => n + x.value.settled, 0),
+        recognized: ocrParts.reduce((n, x) => n + x.value.recognized, 0),
+        blank: ocrParts.reduce((n, x) => n + x.value.blank, 0),
+        failed: ocrParts.reduce((n, x) => n + x.value.failed, 0),
+      };
       return {
         status: run.status, statusText: RUN_STATUS_TEXT[run.status], interrupted: run.interrupted, banner,
         total: counted.length, done: done.length, failed: counted.filter(it => it.proc === PROC.FAIL).length,
-        processing, waiting, ocrWaiting, remaining, pendingNew: p.pendingNew(), excluded: list.filter(it => it.excluded).length,
+        processing, waiting, ocrWaiting, remaining, ocr, pendingNew: p.pendingNew(), excluded: list.filter(it => it.excluded).length,
         stopReason: run.autoStop ? { ...run.autoStop } : null,
         etaMs, etaText: etaMs == null ? "暂时估不出来" : (etaMs === 0 ? "0 秒" : formatDuration(etaMs / 1000)),
         concurrency: runner.concurrency, inflight: runner.inflight, avgMsPerDoc: Math.round(avgMs),
@@ -606,10 +733,11 @@ export function createPipeline(options = {}) {
     },
     usageReport() {
       const perDoc = {};
-      const pt0 = priceTable();
-      for (const it of items()) perDoc[it.id] = { name: it.name, ...usageWithCost(usage.perDoc[it.id] || emptyUsage(), pt0) };
-      const pt = priceTable();
-      return { perDoc, total: usageWithCost(usage.total, pt), prices: pt ? { label: pt.label } : null, priceText: pt ? pt.label : "还没有算" };
+      const pt0 = priceTable(), vpt0 = visionPriceTable();
+      for (const it of items()) perDoc[it.id] = { name: it.name, ...usageWithCost(usage.perDoc[it.id] || emptyUsage(), pt0, vpt0) };
+      const pt = priceTable(), vpt = visionPriceTable();
+      const label = pt ? pt.label + (vpt && vpt.label !== pt.label ? "；看图：" + vpt.label : "") : "";
+      return { perDoc, total: usageWithCost(usage.total, pt, vpt), prices: pt ? { label } : null, priceText: label || "还没有算" };
     },
     card(id) { return cards[id] || null; },
     cards() { return { ...cards }; },

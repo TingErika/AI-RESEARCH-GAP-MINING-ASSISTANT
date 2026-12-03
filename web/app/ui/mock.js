@@ -1,4 +1,4 @@
-/* 测试专用的模拟接口（04 的 P46、开发计划第 3 节第 7 条）。网址带 ?mock=1 才启用，平时不出现。
+/* 测试专用的模拟接口（v0.5；04 的 P46、TB201）。网址带 ?mock=1 才启用，平时不出现。
    v0.3（第 2 步，2026-12-02）：「测试连接」的请求内容和中文说明搬到 core/connect.js，和真实厂商共用（请求形状一样、说明一样）。
    两部分：
    ①「测试连接」（第 1 步）：文字模型和看图模型各发一次很短的请求，哪一个失败就说明是哪一个（04 的 P41）。
@@ -48,6 +48,7 @@ export const SCENARIO_LABELS = Object.freeze({
   [SCENARIOS.INVALID_LANGUAGE]: "概括是繁体中文", [SCENARIOS.INVALID_FABRICATED]: "摘录是编造的", [SCENARIOS.INVALID_REF]: "引用清单外的文献",
   [SCENARIOS.BAD_KEY]: "Key 无效", [SCENARIOS.NO_BALANCE]: "Key 余额不足", [SCENARIOS.ONE_VERIFIED]: "只 1 条能核实", [SCENARIOS.SUMMARY_BAD]: "汇总时改写摘录",
   [SCENARIOS.SUMMARY_TRUNCATED]: "汇总时照抄截短的摘录", [SCENARIOS.GAPS_EMPTY]: "缺口一条也没有", [SCENARIOS.TOPICS_FEW]: "只出 1 个候选选题", [SCENARIOS.IRRELEVANT]: "标一篇不相关",
+  [SCENARIOS.OCR_PAGE_FAIL]: "OCR 第 2 页失败（模拟）", [SCENARIOS.OCR_BLANK]: "OCR 第 2 页空白（模拟）", [SCENARIOS.OCR_WHOLE_FAIL]: "OCR 整篇失败（模拟）", [SCENARIOS.OCR_TIMEOUT]: "OCR 第 2 页超时（模拟）", [SCENARIOS.OCR_MIXED]: "OCR 第 2 页空白、第 3 页失败（模拟）",
 });
 
 /* 一次「测试连接」（模拟接口）：返回 { ok, chat: {ok, kind}, vision: {ok, kind}, msg }。

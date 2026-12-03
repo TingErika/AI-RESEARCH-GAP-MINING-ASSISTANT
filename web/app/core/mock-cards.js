@@ -1,4 +1,4 @@
-/* 要点卡片专用的模拟接口（04 的 TB120、P46；开发计划第 3 节第 7 条）。v0.3（2026-12-02）：加 summary-truncated 场景（W07 的缺陷）。网址带 ?mock=1 才启用，平时不出现；不接真厂商、不发网络请求。
+/* 要点卡片、分析与扫描页识别的模拟接口（04 的 TB120、TB201、P46）。v0.4（2026-12-04）：加明确标「模拟 OCR」的逐页响应和失败场景。网址带 ?mock=1 才启用，不接真厂商、不发网络请求。
    和 model.js 的 createMockModel 同一套调用方式（chat(request) → { ok, content, usage, elapsedMs, model } 或抛 ModelError），
    不同的是：正常情况下返回的卡片，摘录真的取自这一篇文献在请求里读出的文字（每一页前面的【第 N 页】标记之后），页码也对，这样核实才过得去。
 
@@ -47,6 +47,7 @@ export const SCENARIOS = Object.freeze({
   REFUSE: "refuse", EMPTY: "empty", INVALID_FORMAT: "invalid-format", INVALID_MISSING: "invalid-missing", INVALID_PAGE: "invalid-page",
   INVALID_LANGUAGE: "invalid-language", INVALID_FABRICATED: "invalid-fabricated", INVALID_REF: "invalid-ref",
   BAD_KEY: "bad_key", NO_BALANCE: "no_balance", ONE_VERIFIED: "one-verified", SUMMARY_BAD: "summary-bad", SUMMARY_TRUNCATED: "summary-truncated",
+  OCR_PAGE_FAIL: "ocr-page-fail", OCR_BLANK: "ocr-blank", OCR_WHOLE_FAIL: "ocr-whole-fail", OCR_TIMEOUT: "ocr-timeout", OCR_MIXED: "ocr-mixed",
   ...EXTRA_SCENARIOS,
 });
 const ALL = new Set(Object.values(SCENARIOS));
@@ -119,15 +120,21 @@ function parseSummaryInput(userContent) {
   try { const v = JSON.parse(s.slice(i + SUMMARY_MARK.length)); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 
+function mockOcrText(page) {
+  return Array.from({ length: 6 }, (_, i) => "（模拟 OCR）第 " + page + " 页第 " + (i + 1) + " 句：人工智能应用会改变工作任务、技能需求和就业结构，需要结合具体数据继续分析。").join("\n");
+}
+
 /* 按场景生成这一次的内容或错误。返回 { content, outcome } 或抛 ModelError */
 function applyScenario(scenario, request, phase, state) {
   const key = request.meta?.docId + ":" + phase;
+  const ocrPage = Number(request.meta?.page) || 0;
   const pages = phase === "card" ? unmarkPages(request.messages?.[1]?.content) : [];
   const pageCount = request.meta?.pageCount ?? null;
   const honest = JSON.stringify({ items: honestItems(pages) });
   const fail = (kind, info) => { throw new ModelError(kind, info); };
   /* 这一次请求正常时该返回什么：汇总按汇总的规矩（只从输入的摘录里挑）、翻译按句数、其余按请求里的页文字 */
   const normal = () => {
+    if (phase === "ocr") return JSON.stringify({ text: mockOcrText(ocrPage) });
     if (phase === "summary") return JSON.stringify({ items: summaryItems(parseSummaryInput(request.messages?.[1]?.content)) });
     if (phase === "translate") {
       let n = 0;
@@ -138,6 +145,13 @@ function applyScenario(scenario, request, phase, state) {
     if (ANALYSIS_PHASES.has(phase)) return mockAnalysis(phase, request, scenario);
     return honest;
   };
+  if (phase === "ocr") {
+    if (scenario === SCENARIOS.OCR_TIMEOUT && ocrPage === 2) return new Promise(() => {});
+    if (scenario === SCENARIOS.OCR_PAGE_FAIL && ocrPage === 2) fail(OUTCOME.ERROR, { status: 500, message: "模拟 OCR 单页报错" });
+    if (scenario === SCENARIOS.OCR_WHOLE_FAIL && ocrPage <= 5) fail(OUTCOME.ERROR, { status: 500, message: "模拟 OCR 整篇失败场景" });
+    if (scenario === SCENARIOS.OCR_MIXED && ocrPage === 3) fail(OUTCOME.ERROR, { status: 500, message: "模拟 OCR 单页报错" });
+    if ((scenario === SCENARIOS.OCR_BLANK || scenario === SCENARIOS.OCR_MIXED) && ocrPage === 2) return { content: JSON.stringify({ text: "" }), outcome: OUTCOME.OK };
+  } else if (String(scenario).startsWith("ocr-")) return { content: normal(), outcome: OUTCOME.OK };
   switch (scenario) {
     case SCENARIOS.TIMEOUT: return new Promise(() => {});
     case SCENARIOS.ERROR: fail(OUTCOME.ERROR, { status: 500, message: "模拟接口报错（HTTP 500）" });
@@ -220,11 +234,11 @@ export function createMockCardModel(config = {}) {
 
   async function call(kind, request) {
     const n = calls.length + 1;
-    const phase = kind === "vision" ? "vision" : (request?.meta?.phase || "card");
+    const phase = request?.meta?.phase || (kind === "vision" ? "vision" : "card");
     const scenario = resolveScenario(config, request);
     let inputTokens = 0;
     for (const m of request?.messages || []) inputTokens += estimate(contentToText(m?.content));
-    if (Array.isArray(request?.images)) inputTokens += estimate(request.images.map(x => (typeof x === "string" ? x : JSON.stringify(x))).join(""));
+    if (Array.isArray(request?.images)) inputTokens += phase === "ocr" ? request.images.length * 1500 : estimate(request.images.map(x => (typeof x === "string" ? x : JSON.stringify(x))).join(""));
     const rec = { n, kind, phase, docId: request?.meta?.docId ?? null, name: request?.meta?.name ?? "", scenario, outcome: null, request, at: now() };
     calls.push(rec);
     const t0 = now();

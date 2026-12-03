@@ -10,7 +10,7 @@
 <body>
 
 <!-- 测试条：只有网址带 ?mock=1 时显示（04 的 P46 测试专用的模拟接口），平时不出现 -->
-<!-- v0.3（第 4 步）：加「归类/缺口/选题 的场景」两个下拉框和几个新场景 -->
+<!-- v0.4（第 5 步）：增加明确标模拟的逐页 OCR 正常、空白、单页/整篇失败与超时场景 -->
 <div id="mockBar" class="hidden">
   <strong>测试模式</strong>
   <span>现在用的是模拟接口，不花 Key 的钱。</span>
@@ -51,6 +51,11 @@
       <option value="gaps-empty">缺口一条也没有</option>
       <option value="topics-few">只出 1 个候选选题</option>
       <option value="irrelevant">归类时标一篇不相关</option>
+      <option value="ocr-page-fail">OCR 第 2 页失败（模拟）</option>
+      <option value="ocr-blank">OCR 第 2 页空白（模拟）</option>
+      <option value="ocr-whole-fail">OCR 整篇失败（模拟）</option>
+      <option value="ocr-timeout">OCR 第 2 页超时（模拟）</option>
+      <option value="ocr-mixed">OCR 第 2 页空白、第 3 页失败（模拟）</option>
     </select>
   </label>
   <label>归类/缺口/选题 的场景

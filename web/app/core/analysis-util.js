@@ -1,4 +1,4 @@
-/* 归类、缺口、选题的常量和纯函数（04 的 4.5 至 4.7、4.10.3 至 4.10.5、6.4；代定 P12、P13、P16、P17、P18、P19、P25、P31、P39）。
+/* 归类、缺口、选题的常量和纯函数（v0.2；04 的 4.5 至 4.7、4.10.3 至 4.10.5、6.4；P12、P13、P16 至 P19、P25、P31、P39）。
    没有模型、没有浏览器：6 种缺口类型、选题的 7 项、研究思路的三部分、评分规则、「文献支撑」由程序算（P17）、
    疑似同一研究的不同版本怎么判（P12）、从文件名取编号、作者、题名、年份。 */
 
@@ -128,7 +128,7 @@ export function countSupport(docIds, pairs) {
 /* ---------- 主题的先后和代表文献（P16） ---------- */
 /* topics：[{ id, name, docs: [docId] }]；byDocs 是 { docId: { verified: n, code } }。按篇数从多到少，一样多的按代表文献的编号从小到大 */
 export function sortTopics(topics, info) {
-  const rep = t => (t.docs || []).map(id => info[id] || {}).sort((a, b) => (b.verified || 0) - (a.verified || 0)).map(x => x.code || "~")[0] || "~";
+  const rep = t => (t.docs || []).map(id => info[id] || {}).sort((a, b) => (b.verified || 0) - (a.verified || 0) || String(a.code || "~").localeCompare(String(b.code || "~"), "zh-Hans-CN", { numeric: true })).map(x => x.code || "~")[0] || "~";
   return [...(topics || [])].sort((a, b) => (b.docs || []).length - (a.docs || []).length || String(rep(a)).localeCompare(String(rep(b)), "zh-Hans-CN", { numeric: true }));
 }
 /* 代表文献：已核实的要点项最多的前 3 篇（P16 ④）。docs：[{ id, verified }] */

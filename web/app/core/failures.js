@@ -1,4 +1,4 @@
-/* 单篇失败的类别和中文说明（04 的 TB110、TB118、第 5 节 ER04、ER08 至 ER14、ER26、ER47、ER48；4.4「出错时」）。
+/* 单篇失败的类别和中文说明（v0.3；04 的 TB110、TB118、TB201、ER04、ER08 至 ER15、ER26、ER47、ER48）。
    纯函数。说明文字用 04 第 5 节的原句；04 只写了要点没给原句的，按原意写成一句话。
    每一类：{ kind, title（一句话）, message（中文说明）, advice（处理办法）, retryable（重试有没有意义） }
    第二段（主会话 2026-12-01 代定）：Key 无效、余额不足出现第一篇时整批自动停下，说明文字改成「处理已自动停止…改好以后再点继续处理」；
@@ -16,7 +16,8 @@ export const FAIL_KINDS = Object.freeze({
   NO_BALANCE: "no_balance",    /* ER09：Key 余额不足 */
   BROKEN: "broken",            /* ER04：文件损坏 */
   PASSWORD: "password",        /* ER04：带密码 */
-  NEED_OCR: "need_ocr",        /* 需识别的文献，识别还没有做 */
+  NEED_OCR: "need_ocr",        /* 仅旧调用方：没有接识别接口 */
+  OCR_FAILED: "ocr_failed",    /* ER15：失败页超过 20%，或可用页不到 5 页 */
   NO_TEXT: "no_text",          /* 读不出文字，没有可发给模型的内容 */
   STORAGE_FULL: "storage_full",/* ER26：浏览器存储空间不够 */
   NO_DOC: "no_doc",            /* 这一篇的文字没有存下来 */
@@ -75,6 +76,11 @@ const TEXT = Object.freeze({
     message: "这篇文献要先识别成文字才能整理要点，识别功能还没有做好。",
     advice: "可以不带它继续，其它文献不受影响。",
   },
+  [FAIL_KINDS.OCR_FAILED]: {
+    title: "识别结果不够用",
+    message: "这篇文献的识别结果没有达到整篇处理的下限：{reason}。已识别和空白页都保留。",
+    advice: "点「重试」只重新识别失败或缺失的页；重试仍失败，可以不带它继续，其它文献不受影响。",
+  },
   [FAIL_KINDS.NO_TEXT]: {
     title: "没有可读的文字",
     message: "这篇文献读不出可以交给模型的文字，做不了要点卡片。",
@@ -106,6 +112,7 @@ export function failureFromError(e, extra = {}) {
   if (kind === "rate_limit") return failureInfo(FAIL_KINDS.RATE_LIMIT, extra);
   if (kind === "bad_key" || e?.status === 401 || e?.status === 403) return failureInfo(FAIL_KINDS.BAD_KEY, extra);
   if (kind === "no_balance" || e?.status === 402) return failureInfo(FAIL_KINDS.NO_BALANCE, extra);
+  if (kind === FAIL_KINDS.OCR_FAILED) return failureInfo(FAIL_KINDS.OCR_FAILED, { ...extra, reason: e?.reason || e?.message || "识别页不足" });
   if (kind === "invalid" || kind === "refuse" || kind === "empty") return failureInfo(FAIL_KINDS.INVALID, { ...extra, reason: e?.reason || e?.message || "格式读不出来" });
   if (kind === "network" || e?.network === true) return failureInfo(FAIL_KINDS.NETWORK, extra);
   return failureInfo(FAIL_KINDS.ERROR, extra);

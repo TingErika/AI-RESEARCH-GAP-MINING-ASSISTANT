@@ -1,4 +1,4 @@
-/* 归类、找缺口、出选题发给模型的请求内容，以及返回内容的解析和合格判定（04 的 4.10.3 至 4.10.5、TB112 至 TB114、P10、P13、P16、P18）。
+/* 归类、找缺口、出选题的请求和解析（v0.4；04 的 4.10.3 至 4.10.5、TB112 至 TB114、TB204、TB205）。
    纯函数，不依赖模型和浏览器。
    四种请求（meta.phase）：group 归类；merge 主题太多时合并（P16）；gap 找缺口候选；topic 出候选选题。
    每种请求的 user 消息末尾都是「（JSON）：」加一段 JSON，模拟接口靠这个标记在请求里找输入。
@@ -40,7 +40,7 @@ export function numberQuotes(docs) {
     (d.card?.items || []).forEach((it, i) => {
       if (it.notFound || !it.verified) return;
       const key = docKey(d.name);
-      out.push({ id: "Q" + (out.length + 1), docId: d.id, key, code: codeOf(key), itemIndex: i, item: ITEMS[i] || it.item, text: it.text, quote: it.quote, page: it.page, verified: true });
+      out.push({ id: "Q" + (out.length + 1), docId: d.id, key, code: codeOf(key), itemIndex: i, item: ITEMS[i] || it.item, text: it.text, quote: it.quote, page: it.page, verified: true, verifyBy: it.verifyBy || "text" });
     });
   }
   return out;
@@ -97,7 +97,7 @@ export function parseGroups(content, docs) {
       const itemIndex = Number.isInteger(idx) && idx >= 1 && idx <= ITEMS.length ? idx - 1 : -1;
       const it = itemIndex >= 0 ? d.card?.items?.[itemIndex] : null;
       if (!it || it.notFound || !it.verified) continue;  /* 对应的那一项不是已核实的摘录，这一条不要（P16：主要结论要带原文摘录） */
-      conclusions.push({ docId: d.id, text, itemIndex, quote: it.quote, page: it.page });
+      conclusions.push({ docId: d.id, text, itemIndex, quote: it.quote, page: it.page, verifyBy: it.verifyBy || "text" });
     }
     topics.push({ id: "t" + (topics.length + 1), name: name.length > MAX_TOPIC_NAME ? name.slice(0, MAX_TOPIC_NAME) : name, docs: ids, conclusions: conclusions.slice(0, MAX_CONCLUSIONS) });
   }

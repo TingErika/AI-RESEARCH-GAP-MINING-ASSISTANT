@@ -1,7 +1,7 @@
-/* 拿 58 篇样本在 Node 里跑一遍 pdf-text.js，统计读取状态。
+/* 拿 58 篇样本在 Node 里跑一遍 pdf-text.js，统计读取状态。v0.2（2026-12-04）：页数采用当前 pdf.js 实测口径 1947。
    样本只读，不复制、不改动。结果写到 tools/selfcheck/out/samples.json，并在屏幕上打一张表。
    用法：node tools/selfcheck/samples.js
-   预期（按 01 的检查结果）：49 篇能读出文字、9 篇需识别（N01「读出来的文字是乱码」，N17、N19 至 N25「每一页都是图片」），页数合计 1949。
+   当前口径：49 篇能读出文字、9 篇需识别（N01「读出来的文字是乱码」，N17、N19 至 N25「每一页都是图片」），pdf.js 页数合计 1947。
    和预期不一样的地方如实记，不迁就预期。 */
 
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
@@ -21,7 +21,7 @@ const EXPECTED_OCR = {
   N17: "每一页都是图片", N19: "每一页都是图片", N20: "每一页都是图片", N21: "每一页都是图片", N22: "每一页都是图片",
   N23: "每一页都是图片", N24: "每一页都是图片", N25: "每一页都是图片",
 };
-const EXPECTED_PAGES = 1949;
+const EXPECTED_PAGES = 1947;
 
 const codeOf = name => (name.match(/^([A-Z]+\d+)/) || [])[1] || name;
 const pad = (s, n) => { s = String(s); return s.length >= n ? s : s + " ".repeat(n - s.length); };

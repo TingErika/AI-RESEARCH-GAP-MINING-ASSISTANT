@@ -1,6 +1,6 @@
-/* 第 3 步「处理」这一屏和它的控制（04 的 4.4、TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P9、P32、P34、P37、P39、P48）。
+/* 第 3 步「处理」这一屏和控制（v0.4；04 的 4.4、TB107 至 TB110、TB118、TB120、TB201）。
    把第一段的 createPipeline 接到页面上：清单里的文件进 pipeline，pipeline 的状态画成这一屏。
-   页面上有什么（4.4 的八项）：①已处理篇数和总数 ②预计剩余时间 ③哪些篇正在识别（这一版没有识别功能，照实写）
+   页面上有什么（4.4 的八项）：①已处理篇数和总数 ②预计剩余时间 ③哪些篇正在识别及真实页级进度
    ④每篇的要点卡片，处理完一篇显示一篇 ⑤每条摘录的核实状态和解释 ⑥出错篇目的中文说明和处理办法、「重试」
    ⑦提醒语 ⑧处理结束后的实际用量和费用。另外：「AI 生成」标识、页面顶部的说明（限流、网络断开、自动停止的原因）、
    「停止处理」「继续处理」、停止后改过 Key 或模型的确认（P2）、「处理新增的 N 篇」（P32）、「查看原文」。
@@ -13,6 +13,7 @@ import { READ_STATUS } from "../core/pdf-text.js";
 import { NO_PRICE_TEXT, costText } from "../core/pricing.js";
 import { RUN_STATUS, PROC, REMINDER, RESUME_CONFIRM_MSG, LOCK_MSG, OCR_WAIT_REASON } from "../core/process-util.js";
 import { cardHtml, failHtml, pendingHtml, verifyExplanation, aiTag, AI_TAG, CARD_AREA_NOTE } from "./card-view.js";
+import { ocrProgress } from "../core/ocr.js";
 
 /* 进 pipeline 的文献：有全文的（能读出文字、需识别）和打不开的（带密码、已损坏，进来了才会在这一屏按失败说明）；只有题录的不做卡片 */
 const IN_PIPELINE = new Set([READ_STATUS.TEXT, READ_STATUS.NEED_OCR, READ_STATUS.LOCKED, READ_STATUS.BROKEN]);
@@ -80,11 +81,12 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
       '<div><b>' + esc(g.etaText) + "</b>预计剩余时间</div>" +
       '<div><b>' + esc(g.statusText) + "</b>处理状态" + (g.stopReason ? "：" + esc(g.stopReason.title) : "") + (g.concurrency < 3 ? "（同时处理 " + g.concurrency + " 篇）" : "") + "</div></div>";
     h += '<div class="progress" style="margin-bottom:8px"><i style="width:' + (g.total ? Math.round((g.done + skipped) / g.total * 100) : 0) + '%"></i></div>';
-    /* ③哪些篇正在识别：这一版没有识别功能，照实写；需识别的篇在等待，不算失败 */
-    const ocrItems = p.items().filter(it => it.proc === PROC.WAIT && it.waitReason === OCR_WAIT_REASON);
+    const ocrItems = p.items().filter(it => it.proc === PROC.OCR);
+    const oldWaiting = p.items().filter(it => it.proc === PROC.WAIT && it.waitReason === OCR_WAIT_REASON);
     h += '<p class="small' + (ocrItems.length ? "" : " muted") + '" id="ocrLine"><b>正在识别的篇：</b>' + (ocrItems.length
-      ? "没有（这一版还没有识别功能）。需识别的 " + ocrItems.length + " 篇在等待：" + ocrItems.map(it => esc(nameOf(it))).join("、") + "，识别功能做好以后再处理。"
-      : "没有。") + "</p>";
+      ? ocrItems.map(it => { const x = ocrProgress(it); return esc(nameOf(it)) + "（已处理 " + x.settled + " / " + x.total + " 页，失败 " + x.failed + " 页）"; }).join("、") + "。"
+      : "没有。") + (g.ocr.total ? "识别页总进度：" + g.ocr.settled + " / " + g.ocr.total + " 页；成功 " + g.ocr.recognized + "，空白 " + g.ocr.blank + "，失败 " + g.ocr.failed + "。" : "") +
+      (oldWaiting.length ? "另有 " + oldWaiting.length + " 篇因没有识别接口而等待。" : "") + "</p>";
     /* 自动停止的说明自带句号，拼以前去掉，不然会出现「。。」 */
     if (g.status === RUN_STATUS.STOPPED) h += '<div class="box amber" id="stoppedBox"><b>已停止</b>' + (g.stopReason ? "。原因：" + esc(g.stopReason.message).replace(/。$/, "") : "。已经出来的要点卡片保留") + "。点「继续处理」从没做完的那一篇接着做。</div>";
     if (g.banner) h += '<div class="box amber" id="runBanner">' + esc(g.banner) + "</div>";
@@ -114,7 +116,7 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
       if (!it) continue;
       if (it.proc === PROC.DONE) shown.push(cardHtml(it, p.card(id), { fileId: id, ocrPages: it.ocrPages }));
       else if (it.proc === PROC.FAIL) shown.push(failHtml(it, { canSkip: p.canSkip(id) }));
-      else if (it.waitReason || it.proc === PROC.STOPPED) shown.push(pendingHtml(it));
+      else if (it.proc === PROC.OCR || it.waitReason || it.proc === PROC.STOPPED) shown.push(pendingHtml(it));
       else rest.push(it);
     }
     h += shown.join("") || '<p class="muted">还没有出来要点卡片。</p>';
@@ -174,6 +176,7 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
   frame.act("stop", () => { if (p.stop().ok) refresh(); });
   frame.act("resume", () => doResume(false));
   frame.act("retry", ds => doRetry(ds.id));
+  frame.act("retryOcrPage", ds => { const r = p.retryOcrPage(ds.id, Number(ds.page)); if (!r.ok) frame.toast(r.reason, "warn"); refresh(); });
   frame.act("skip", ds => { const r = p.skip(ds.id); if (!r.ok) frame.toast(r.reason, "warn"); refresh(); });
   frame.act("processNew", () => { const r = p.processNew(); if (!r.ok) frame.toast(r.reason, "warn"); refresh(); });
   frame.act("seeQuote", ds => doSee(ds));
@@ -211,7 +214,7 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
     const g = p.progress(), u = p.usageReport();
     return {
       ...g,
-      items: p.items().map(it => ({ id: it.id, name: it.name, proc: it.proc, procText: g.procText[it.id], retries: it.retries, attempts: it.attempts, requestAttempts: it.requestAttempts, skip: it.skip, excluded: it.excluded, waitReason: it.waitReason, needsOcr: it.needsOcr, verifiedCount: it.verifiedCount, segments: it.segments, translationError: it.translationError, ocrPages: it.ocrPages, pageCount: it.pageCount, fail: it.fail ? { kind: it.fail.kind, title: it.fail.title, message: it.fail.message, advice: it.fail.advice, retryable: it.fail.retryable } : null })),
+      items: p.items().map(it => ({ id: it.id, name: it.name, proc: it.proc, procText: g.procText[it.id], retries: it.retries, attempts: it.attempts, requestAttempts: it.requestAttempts, skip: it.skip, excluded: it.excluded, waitReason: it.waitReason, needsOcr: it.needsOcr, verifiedCount: it.verifiedCount, segments: it.segments, translationError: it.translationError, ocrPages: it.ocrPages, pageCount: it.pageCount, ocr: it.ocr ? structuredClone(it.ocr) : null, ocrProgress: ocrProgress(it), fail: it.fail ? { kind: it.fail.kind, title: it.fail.title, message: it.fail.message, advice: it.fail.advice, retryable: it.fail.retryable } : null })),
       cards: Object.fromEntries(Object.entries(p.cards()).map(([id, c]) => [id, { items: c.items, verifiedCount: c.verifiedCount, tooFewEvidence: c.tooFewEvidence, evidenceNote: c.evidenceNote }])),
       usage: { total: u.total, priceText: u.priceText },
       requests: model ? model.calls.length : 0,

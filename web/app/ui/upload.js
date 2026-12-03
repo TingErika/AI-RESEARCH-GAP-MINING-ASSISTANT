@@ -1,11 +1,13 @@
-/* 第 2 步「上传」这一屏（04 的 4.3、TB104、TB105、TB106，TB118 里「带密码」「文件损坏」两种说明）。
-   v0.3（第 4 步，2026-12-02）：缺口生成以后这一屏只能查看清单，不能再追加文件或改勾选（P32 ②、AC78）。
-   预计费用和预计用时要等厂商和单价表定了才能估（第 5 步 TB203），这一段只显示「暂时估不出来」，不编数字。 */
+/* 第 2 步「上传」这一屏（v0.4；04 的 4.3、TB104 至 TB106、TB202、TB203）。
+   缺口生成以后只能查看；费用和时间按当前勾选文献的实际页数估到候选选题，缺页数或单价时如实说明。 */
 
 import { escapeHtml as esc, formatSize } from "../core/util.js";
 import { READ_STATUS } from "../core/pdf-text.js";
 import { $, stCell } from "./frame.js";
 import { READONLY_MSG } from "./state.js";
+import { estimateWorkflow, estimateWithoutScans, estimateAdvice, ESTIMATE_ASSUMPTIONS } from "../core/estimate.js";
+import { MOCK_PRICES } from "../core/pricing.js";
+import { defaultTextModel, visionModelOf, priceTableFor, isPeakTime, PRICE_NOTE } from "../core/vendors.js";
 
 const TERMS = {
   "需识别": "这篇文献读不出文字（每一页是图片，或者读出来是乱码），要先识别成文字才能分析。",
@@ -20,6 +22,37 @@ function usable(f) { return f.checked && !f.checking && (f.status === READ_STATU
 /* P32 ②、AC78：缺口生成以后，这一屏只能查看清单，不能再追加文件或改勾选；要增减纳入的文献，回步骤 4 剔除，或者把剔除的恢复 */
 export const UPLOAD_LOCKED = "缺口已经生成，这里只能查看清单，不能再追加文件或改勾选。要增减纳入的文献，回「确认」剔除，或者把剔除的恢复。";
 
+export function uploadEstimate(ctx) {
+  const mock = !!ctx.mock;
+  const vendor = ctx.settings.vendor, model = ctx.settings.model || defaultTextModel(vendor);
+  const peak = !mock && isPeakTime(vendor);
+  const textPrices = mock ? MOCK_PRICES : priceTableFor(vendor, model, { peak });
+  const visionPrices = mock ? MOCK_PRICES : priceTableFor(vendor, visionModelOf(vendor), { peak });
+  const options = { files: ctx.S.files, textPrices, visionPrices, concurrency: ctx.process?.pipeline?.concurrency || 3 };
+  const current = estimateWorkflow(options);
+  return {
+    ...current,
+    advice: estimateAdvice(ctx.S.files, options),
+    withoutScans: estimateWithoutScans(ctx.S.files, options),
+    peak, mock, model, visionModel: mock ? "模拟看图模型" : visionModelOf(vendor),
+    priceNote: mock ? "估算使用 2026 年 12 月自测设定的测试用假单价，不是厂商报价，不会真实扣费，也没有厂商账单。" : "这是估算。" + PRICE_NOTE + "；分析结束后仍显示实际用量和费用，实际以厂商账单为准。",
+  };
+}
+
+function estimateHtml(est) {
+  let h = '<div class="box" id="estimateBox"><b>预计费用和预计用时（估算，算到候选选题出来为止）</b>';
+  if (!est.ok) {
+    h += '<div class="kpis"><div><b>暂时估不出来</b>预计费用</div><div><b>暂时估不出来</b>预计用时</div></div><p class="small">' + esc(est.reasons.join("；")) + '。分析结束后仍会显示实际用量和费用。</p>';
+  } else {
+    h += '<div class="kpis"><div><b>约 ' + est.cost.low + ' 至 ' + est.cost.high + ' 元</b>预计费用</div><div><b>约 ' + est.minutes.low + ' 至 ' + est.minutes.high + ' 分钟</b>预计用时</div></div>';
+    h += '<details><summary>查看估算分项和假定</summary><table><thead><tr><th>项目</th><th class="num"> tokens（约）</th><th class="num">费用（元）</th></tr></thead><tbody>' + est.parts.map(p => '<tr><td>' + esc(p.name) + '</td><td class="num">' + p.tokens[0] + ' 至 ' + p.tokens[1] + '</td><td class="num">' + p.low + ' 至 ' + p.high + '</td></tr>').join("") + '</tbody></table>' +
+      '<p class="small muted">识别速度假定每分钟 ' + ESTIMATE_ASSUMPTIONS.ocrPagesPerMinute[0] + ' 至 ' + ESTIMATE_ASSUMPTIONS.ocrPagesPerMinute[1] + ' 页；文字处理每篇 ' + ESTIMATE_ASSUMPTIONS.textSecondsPerDoc[0] + ' 至 ' + ESTIMATE_ASSUMPTIONS.textSecondsPerDoc[1] + ' 秒，同时处理 ' + est.concurrency + ' 篇。识别与文字处理并行，时间取两者较大值，再加归类、缺口和选题。速度尚未实测。</p></details>';
+  }
+  h += '<p class="small muted">' + esc(est.priceNote) + '</p>';
+  if (est.peak) h += '<p class="small" id="peakNote"><b>现在是高价时段。</b>可以等低价时段再开始；也可以照常开始。</p>';
+  return h + '</div>';
+}
+
 export function renderUpload(ctx) {
   const { S } = ctx;
   const files = S.files;
@@ -27,6 +60,7 @@ export function renderUpload(ctx) {
   const chk = files.filter(f => f.checked);
   const usableList = chk.filter(usable);
   const checking = ctx.checkingCount();
+  const estimate = uploadEstimate(ctx);
   const cnt = fn => chk.filter(fn).length;
   let h = '<h1>2 上传</h1><p class="lead">把要分析的 PDF 交进来，看清每个文件的情况和大概的花费，再决定分析哪些。读不出文字的文献会标为' + term("需识别") + "。</p>";
   h += locked
@@ -47,12 +81,18 @@ export function renderUpload(ctx) {
         '<td class="reason">' + stCell(f) + (canSee ? ' <button type="button" class="tiny" data-act="see" data-id="' + esc(f.id) + '">查看原文</button>' : "") +
         (bad && !f.checking ? ' <button type="button" class="tiny" data-act="retryOpen" data-id="' + esc(f.id) + '">重试</button>' : "") + "</td></tr>";
     }).join("") + "</tbody></table>";
-    /* 需识别：只写原因；多花的钱和时间是第 5 步的内容，这一段不编数字 */
     const ocr = chk.filter(f => f.status === READ_STATUS.NEED_OCR);
     const part = chk.filter(f => f.status === READ_STATUS.TEXT && f.ocrPageCount > 0);
-    if (ocr.length) h += '<div class="box amber"><p><b>' + ocr.length + " 篇读不出文字，标为「需识别」</b>" + (ocr.some(f => f.reason === "读出来的文字是乱码") ? "（每一页都是图片，或者读出来的文字是乱码）" : "（每一页都是图片）") + "，共 " + ocr.reduce((s, f) => s + f.pageCount, 0) + " 页。识别这些页要多花的钱和时间，这一版还没有算；不想识别可以取消勾选。</p></div>";
-    if (part.length) h += '<p class="small">另有 ' + part.length + " 篇只有部分页读不出文字：" + part.map(f => esc(f.name.replace(/\.pdf$/i, "")) + " 有 " + f.ocrPageCount + " 页需识别").join("、") + "。这几页也要识别。</p>";
-    h += '<div class="box"><b>预计费用和预计用时</b><div class="kpis"><div><b>暂时估不出来</b>预计费用（算到候选选题出来为止）</div><div><b>暂时估不出来</b>预计用时</div></div><p class="small muted">厂商和单价表还没有定，现在估不出来；算出来以后显示成一个范围。分析结束后仍会显示实际用量和费用。</p></div>';
+    if (ocr.length) {
+      h += '<div class="box amber"><p><b>' + ocr.length + " 篇读不出文字，标为「需识别」</b>" + (ocr.some(f => f.reason === "读出来的文字是乱码") ? "（每一页都是图片，或者读出来的文字是乱码）" : "（每一页都是图片）") + "，共 " + ocr.reduce((s, f) => s + f.pageCount, 0) + " 页。";
+      if (estimate.ok && estimate.withoutScans.ok) {
+        const dcLow = Math.max(0, Math.round((estimate.cost.low - estimate.withoutScans.cost.low) * 100) / 100), dcHigh = Math.max(0, Math.round((estimate.cost.high - estimate.withoutScans.cost.high) * 100) / 100);
+        h += "带上它们比取消勾选预计多约 " + dcLow + " 至 " + dcHigh + " 元；总预计用时由约 " + estimate.withoutScans.minutes.low + " 至 " + estimate.withoutScans.minutes.high + " 分钟变为约 " + estimate.minutes.low + " 至 " + estimate.minutes.high + " 分钟（含识别后的卡片和后续分析，均为估算）。";
+      } else h += "多花的钱和时间暂时估不出来；下面写明了缺少什么。";
+      h += "不想识别可以取消勾选。</p></div>";
+    }
+    if (part.length) h += '<p class="small">另有 ' + part.length + " 篇只有部分页读不出文字：" + part.map(f => esc(f.name.replace(/\.pdf$/i, "")) + " 有 " + f.ocrPageCount + " 页需识别").join("、") + "。这几页也计入下面的图片费用和识别时间。</p>";
+    h += estimateHtml(estimate);
     if (usableList.length < 20) h += '<p class="small muted">文献少于 20 篇，缺口和选题的依据可能偏少。</p>';
     /* 「开始分析」什么时候不可点（04 的 P31、ER42）；处理停着的时候点它等于「继续处理」（改过 Key 或模型时同样先确认） */
     let hint = "", ok = false;
@@ -66,7 +106,7 @@ export function renderUpload(ctx) {
     else if (usableList.length < 5) { hint = "文献很少，很可能找不到有 2 篇支撑的缺口，可以继续"; ok = true; }
     else { hint = "点了就开始处理勾选的文献。"; ok = true; }
     if (locked) h += '<div class="box gray" id="uploadLocked"><span class="small">' + esc(UPLOAD_LOCKED) + "</span></div>";
-    else h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div></div>";
+    else h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div>" + (estimate.advice ? '<p class="small" id="costAdvice"><b>' + esc(estimate.advice) + "</b></p>" : "") + "</div>";
   }
   return h;
 }

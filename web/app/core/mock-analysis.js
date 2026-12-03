@@ -1,4 +1,4 @@
-/* 归类、缺口、选题这几类请求的模拟接口（04 的 P46、TB120；开发计划第 3 节第 7 条）。被 mock-cards.js 的 applyScenario 调用，自己不发请求。
+/* 归类、缺口、选题这几类请求的模拟接口（v0.3；04 的 P46、TB120、TB204）。被 mock-cards.js 调用，自己不发请求。
    v0.2（2026-12-03）：主题有三篇以上时缺口也引用每篇的摘录，能模拟同一版本加其它文献的支撑。
    正常情况下返回的内容从请求里的输入来：主题按输入的文献分，缺口和选题引用的摘录编号都是输入里真有的（这样程序的核对才过得去）。
    按场景返回不合格的内容：invalid-missing 少一项、invalid-fabricated 引用不存在的摘录编号、invalid-ref 引用不存在的缺口、invalid-language 主题名是繁体。
@@ -49,12 +49,16 @@ function group(input, scenario) {
   if (scenario === "invalid-language" && nonEmpty.length) nonEmpty[0].name = "模擬主題一";
   return JSON.stringify({ topics: nonEmpty, irrelevant });
 }
-/* 合并：篇数最少的主题并进篇数最多的 */
+/* 合并：单篇主题全部并进大主题；仍超过 10 个时，每轮再并掉一个篇数最少的 */
 function merge(input) {
   const ts = Array.isArray(input) ? input : [];
   if (ts.length < 2) return JSON.stringify({ merges: [] });
-  const big = [...ts].sort((a, b) => b.docs - a.docs)[0];
-  const merges = ts.filter(t => t.id !== big.id && t.docs <= 1).map(t => ({ from: t.id, to: big.id, reason: "（模拟）篇数最少，并进篇数最多的主题" }));
+  const big = [...ts].sort((a, b) => b.docs - a.docs || String(a.id).localeCompare(String(b.id)))[0];
+  let merges = ts.filter(t => t.id !== big.id && t.docs <= 1).map(t => ({ from: t.id, to: big.id, reason: "（模拟）篇数最少，并进篇数最多的主题" }));
+  if (!merges.length && ts.length > 10) {
+    const small = [...ts].sort((a, b) => a.docs - b.docs || String(a.id).localeCompare(String(b.id)))[0];
+    if (small.id !== big.id) merges = [{ from: small.id, to: big.id, reason: "（模拟）主题超过 10 个，合并篇数最少的主题" }];
+  }
   return JSON.stringify({ merges });
 }
 /* 缺口：每个主题里文献最多的两篇各出一条摘录，组成 1 条缺口；再加一条只有 1 篇支撑的（程序要滤掉）。故意倒着给，看程序排不排序 */

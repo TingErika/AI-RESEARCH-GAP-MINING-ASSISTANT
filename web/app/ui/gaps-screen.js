@@ -1,4 +1,4 @@
-/* 第 5 步「看缺口」这一屏（04 的 4.6、TB113、TB116；P15、P16、P24、ER49）。
+/* 第 5 步「看缺口」这一屏（v0.3；04 的 4.6、TB113、TB116、TB201、TB204、TB205）。
    页面上有什么：生成期间「正在生成缺口」和预计要等多久；缺口出来后自动生成候选选题，这期间仍停在这一屏，显示「正在生成候选选题」；
    主题概览（名称、篇数、代表文献、主要结论带出处；每个主题一张对比表，超过 10 篇默认收起）；研究缺口清单（描述、类型、支撑文献及摘录和页码、
    核实状态、「基于本次 N 篇文献」、支撑篇数，按支撑从多到少）；空结果的说明和三个办法；出错时的原因和「重试」；这两步的实际用量。
@@ -14,6 +14,7 @@ import { CARD_ITEMS, NOT_FOUND } from "../core/card-parse.js";
 import { vf } from "./card-view.js";
 
 export const GAPS_LEAD = "这批文献讲了什么、留下了哪些研究缺口。每一条都能点回原文核对证据。";
+export const comparisonDefaultOpen = count => count <= 10;
 
 export function createGapsScreen(ctx, { a }) {
   const { S, frame } = ctx;
@@ -52,15 +53,15 @@ export function createGapsScreen(ctx, { a }) {
   function overviewHtml(st) {
     const topics = a.effectiveTopics().filter(t => t.docs.some(id => a.isIncluded(id)));
     let h = '<h2 class="sub">主题概览</h2><div class="row">' + aiTag(AI_TAG) + '<span class="small muted">每个主题的名称、篇数、代表文献、主要结论（带出处）。</span></div>';
-    h += '<div class="row"><span class="small">按主题筛选文献：</span><select data-bind="themeFilter" id="themeFilter"><option value="">全部主题</option>' + topics.map(t => '<option value="' + esc(t.id) + '">' + esc(t.name) + "</option>").join("") + "</select></div>";
+    h += '<div class="row"><span class="small">按主题筛选文献：</span><select data-bind="themeFilter" id="themeFilter"><option value="">全部主题</option>' + topics.map(t => '<option value="' + esc(t.id) + '"' + (ctx.themeFilter === t.id ? " selected" : "") + '>' + esc(t.name) + "</option>").join("") + "</select></div>";
     for (const t of topics) {
       const list = t.docs.filter(id => a.isIncluded(id) && !a.doc(id)?.titleOnly);
       if (!list.length) continue;
       const reps = t.reps.filter(r => list.includes(r.id)).slice(0, 3);
-      const big = list.length > 10;
+      const big = !comparisonDefaultOpen(list.length);
       h += '<div class="theme"><div class="th"><b>' + esc(t.name) + '</b><span class="st">篇数 ' + list.length + "</span>" + (reps.length ? '<span class="small muted">代表文献：' + reps.map(r => esc(shortName(r.name))).join("、") + "</span>" : "") + "</div>";
       const concl = t.conclusions.filter(c => list.includes(c.docId)).slice(0, MAX_CONCLUSIONS);
-      h += '<div class="concl"><b>主要结论</b> ' + aiTag(AI_TAG) + (concl.length ? "<ul>" + concl.map(c => '<li>' + esc(c.text) + '<div class="small">' + docLabel(a.docName(c.docId)) + ' <span class="ex">' + esc(c.quote) + '</span> <span class="meta">第 ' + esc(c.page) + ' 页 · <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(c.docId) + '" data-page="' + esc(c.page) + '" data-quote="' + esc(c.quote) + '">查看原文</button></span></div></li>').join("") + "</ul>" : '<span class="small muted">这一主题没有带出处的主要结论。</span>') + "</div>";
+      h += '<div class="concl"><b>主要结论</b> ' + aiTag(AI_TAG) + (concl.length ? "<ul>" + concl.map(c => '<li>' + esc(c.text) + '<div class="small">' + docLabel(a.docName(c.docId)) + ' <span class="ex">' + esc(c.quote) + '</span> <span class="meta">' + vf(true, c.verifyBy === "ocr") + ' · 第 ' + esc(c.page) + ' 页 · <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(c.docId) + '" data-page="' + esc(c.page) + '" data-quote="' + esc(c.quote) + '">查看原文</button></span></div></li>').join("") + "</ul>" : '<span class="small muted">这一主题没有带出处的主要结论。</span>') + "</div>";
       h += '<details class="tb"' + (big ? "" : " open") + '><summary>对比表（' + list.length + " 篇，每篇一行）" + (big ? "：篇数多，默认收起，点开查看" : "") + '</summary><div class="tb">' + cmpTable(list) + "</div></details></div>";
     }
     return h;
@@ -73,7 +74,7 @@ export function createGapsScreen(ctx, { a }) {
       return "<tr><td>" + docLabel(d.name) + "</td>" + [0, 1, 2, 3].map(i => {
         const it = it0[i];
         if (!it || it.notFound || it.quote === NOT_FOUND) return '<td><span class="muted">文中未找到</span></td>';
-        return "<td>" + esc(it.text) + ' <span class="small muted">(' + AI_TAG + ")</span>" + '<div class="small">' + vf(it.verified) + " · 第 " + esc(it.page) + ' 页 <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(id) + '" data-page="' + esc(it.page) + '" data-quote="' + esc(it.quote) + '" data-unverified="' + (it.verified ? "" : "1") + '">查看原文</button></div></td>';
+        return "<td>" + esc(it.text) + ' <span class="small muted">(' + AI_TAG + ")</span>" + '<div class="small">' + vf(it.verified, it.verifyBy === "ocr") + " · 第 " + esc(it.page) + ' 页 <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(id) + '" data-page="' + esc(it.page) + '" data-quote="' + esc(it.quote) + '" data-unverified="' + (it.verified ? "" : "1") + '">查看原文</button></div></td>';
       }).join("") + "</tr>";
     }).join("") + "</tbody></table>";
   }
