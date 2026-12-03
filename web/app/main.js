@@ -1,4 +1,4 @@
-/* 入口（v0.9，第 5 步）：启动、恢复、页级 OCR、归类/缺口/选题与界面接线。
+/* 入口（v0.10，第 6 步）：启动、OCR、分析、证据导航与真实导出中心。
    ① 看网址带不带 ?mock=1；② 打开本机存储，按 P14 方案一决定上一次的清单接着用还是清除；
    ③ 看是不是后开的窗口（ER43）；④ 接上第 3 步的处理流程（恢复处理状态；被刷新打断的接着做）；
    ④b 接上归类、缺口、选题的流程（core/analysis.js，第 4 步 v0.4）：出过卡片的文献交给它，第 4、5、6 屏按它的状态画；⑤ 画页面；
@@ -27,12 +27,15 @@ import { createModel } from "./core/model.js";
 import { isSelectable, defaultTextModel, visionModelOf, priceTableFor, isPeakTime } from "./core/vendors.js";
 import { createPdfPageRenderer } from "./core/ocr-browser.js";
 import { StorageFullError } from "./core/store.js";
+import { createExportCenter, browserDownload } from "./core/export.js";
+import { createExportScreen } from "./ui/export-screen.js";
+import { NOT_FOUND } from "./core/card-parse.js";
 
 /* 网页内部的版本号，跟着开发步的版本走（开发计划第 5 节的分步）。规则：写成 "step<开发步号>-v<主>.<次>"，
    取页面里已经做出来的最高一个开发步和它的版本号；一个开发步升了版本，这里跟着改。只在 ?mock=1 时显示（window.fgm.version），
    普通模式的使用者看不到。改这个数不算改页面，不用单独留快照，跟着同一个开发步的改动一起记。
-   现在：第 5 步 v0.1（页级 OCR、上传估算、主题概览和对比表）。 */
-export const APP_VERSION = "step5-v0.1";
+   现在：第 6 步 v0.1（报告/参考文献导出、证据导航与直接导出路线）。 */
+export const APP_VERSION = "step6-v0.1";
 
 async function main() {
   const mock = parseMock(location.search);
@@ -87,10 +90,37 @@ async function main() {
     hasKey: () => mock || !!(ctx.settings.key || "").trim(),
   });
   ctx.analysis = analysis;
-  ctx.openEvidence = (q, fileId) => openEvidence(ctx, q, fileId);
+  const cardEvidence = id => {
+    const d = analysis.doc(id);
+    return (d?.card?.items || []).filter(it => !it.notFound && it.quote && it.quote !== NOT_FOUND).map((it, i) => {
+      const q = (analysis.state().quotes || []).find(x => x.docId === id && x.quote === it.quote && x.page === it.page);
+      return { ...q, ...it, id: q?.id || "card-" + (i + 1), docId: id, key: d.name, verified: !!it.verified, verifyBy: it.verifyBy || "text" };
+    });
+  };
+  ctx.evidenceList = key => {
+    const st = analysis.state();
+    if (key.startsWith("card:")) return cardEvidence(key.slice(5));
+    if (key.startsWith("gap:")) return st.gaps?.[Number(key.slice(4))]?.quotes || [];
+    if (key.startsWith("topic:")) return (st.topics || []).find(t => t.id === key.slice(6))?.quotes || [];
+    if (key.startsWith("compare:")) {
+      const topic = analysis.effectiveTopics().find(t => t.id === key.slice(8));
+      return (topic?.docs || []).filter(id => analysis.isIncluded(id) && !analysis.doc(id)?.titleOnly).flatMap(id => cardEvidence(id).slice(0, 4));
+    }
+    return [];
+  };
+  ctx.openEvidence = (q, fileId, nav) => openEvidence(ctx, q, fileId, nav);
   ctx.confirm = createConfirmScreen(ctx, { a: analysis });
   ctx.gaps = createGapsScreen(ctx, { a: analysis });
   ctx.topicsScreen = createTopicsScreen(ctx, { a: analysis });
+  ctx.model = cardModel;
+  ctx.mockDownloadFail = false;
+  ctx.exportCenter = createExportCenter(ctx, { a: analysis, pipeline, retryDelaysMs: numbers.retryDelaySec != null ? [numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000] : undefined, timeoutMs: numbers.timeoutSec != null ? numbers.timeoutSec * 1000 : undefined,
+    download: async file => {
+      if (ctx.mockDownloadFail) { ctx.mockDownloadFail = false; const box = $("mockDownloadFail"); if (box) box.checked = false; throw new Error("模拟：浏览器拦住了这次下载"); }
+      return browserDownload(file);
+    },
+  });
+  ctx.exportScreen = createExportScreen(ctx, { center: ctx.exportCenter });
   /* 出过卡片的文献和只有题录的文献交给归类；清单、处理状态一变就同步一次 */
   const syncAnalysis = () => {
     if (!ctx.S.started) return;
@@ -109,19 +139,21 @@ async function main() {
   ctx.syncAnalysis = syncAnalysis;
   /* 有改动：先把清单和 pipeline 对上（勾选的进 pipeline、取消勾选的标成已剔除），再重画 */
   ctx.onChange = () => { ctx.process.syncFiles(); frame.renderAll(); };
-  frame.setStepRenderer(n => (n === 1 ? renderSettings(ctx) : n === 2 ? renderUpload(ctx) : n === 3 ? ctx.process.render() : n === 4 ? ctx.confirm.render() : n === 5 ? ctx.gaps.render() : n === 6 ? ctx.topicsScreen.render() : renderPlaceholder(ctx, n)));
+  frame.setStepRenderer(n => (n === 1 ? renderSettings(ctx) : n === 2 ? renderUpload(ctx) : n === 3 ? ctx.process.render() : n === 4 ? ctx.confirm.render() : n === 5 ? ctx.gaps.render() : n === 6 ? ctx.topicsScreen.render() : n === 7 ? ctx.exportScreen.render() : renderPlaceholder(ctx, n)));
   initSettings(ctx);
   initUpload(ctx);
   initMockBar(ctx);
   /* 恢复上一次的处理状态、卡片、用量；被刷新打断的接着做（4.4「刷新或中断」） */
   await ctx.process.init();
   await analysis.load();
+  if (analysis.state().gaps !== null && !ctx.S.exportedAt) ctx.S.exported = false;
   syncAnalysis();
-  /* 归类、缺口、选题一有变化就重画当前这一屏 */
-  analysis.on(e => { if (ctx.S.step >= 4 && ctx.S.step <= 6) frame.renderAll(); });
+  /* 归类、缺口、选题和导出中心一有变化就重画当前屏 */
+  analysis.on(e => { if (ctx.S.step >= 4 && ctx.S.step <= 7) frame.renderAll(); });
 
   /* 测试条（只有 ?mock=1 才有） */
   $("mockStorage")?.addEventListener("change", e => { ctx.simulateStorageFull = e.target.checked; });
+  $("mockDownloadFail")?.addEventListener("change", e => { ctx.mockDownloadFail = e.target.checked; });
   $("mockReset")?.addEventListener("click", () => {
     frame.confirmBox("会清空这次的清单、已读出的文字和处理出来的要点卡片。Key 保留。确定吗？", "清空", async () => {
       ctx.reader.close();
@@ -142,6 +174,8 @@ async function main() {
     frame.toast(t.dataset.term + "：" + (t.title || ""), "");
   });
 
+  /* P43：只调用浏览器原生 beforeunload，不用自定义弹窗冒充。 */
+  window.addEventListener("beforeunload", e => { if (ctx.exportCenter.shouldWarn()) { e.preventDefault(); e.returnValue = ""; } });
   /* 关页面：没写完的改动立刻写一次，记「已关闭」（P14 方案一），清掉自己的窗口锁（ER43） */
   window.addEventListener("pagehide", () => { ctx.flush(); ctx.markClosed(); ctx.tabRelease(); });
   /* 心跳 */
@@ -164,6 +198,8 @@ async function main() {
         files: S.files.map(f => ({ id: f.id, name: f.name, size: f.size, pageCount: f.pageCount, status: f.status, reason: f.reason, ocrPageCount: f.ocrPageCount, why: f.why, checked: f.checked, checking: !!f.checking, sha256: f.sha256 })),
         settings: { vendor: ctx.settings.vendor, model: ctx.settings.model, hasKey: !!(ctx.settings.key || "").trim(), keyLength: (ctx.settings.key || "").length },
         reader: ctx.reader.state, readerOpen: ctx.reader.isOpen(),
+        exported: !!S.exported, exportedAt: S.exportedAt || 0,
+        export: ctx.exportCenter.snapshot(),
         dead: frame.dead, foot: frame.footState(),
       };
     },
@@ -176,6 +212,9 @@ async function main() {
     mock: { scenarios: ctx.mockScenarios, numbers },
     getEstimate: () => uploadEstimate(ctx),
     ocrStats: () => pageRenderer.stats(),
+    getExport: () => ctx.exportCenter.snapshot(),
+    evidenceList: key => ctx.evidenceList(key),
+    modelCalls: () => cardModel.calls.map(c => ({ phase: c.phase, kind: c.kind, docId: c.docId, name: c.name })),
     openReader: opts => ctx.reader.open(opts),
     async docText(id, page) {
       const d = await ctx.loadDoc(id);

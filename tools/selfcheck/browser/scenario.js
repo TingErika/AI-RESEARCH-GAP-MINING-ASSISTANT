@@ -1,4 +1,4 @@
-/* 浏览器自测的场景（v0.9，第 5 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+/* 浏览器自测的场景（v0.10，第 6 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
@@ -11,11 +11,13 @@
    生成中和重算中的按钮都取真实中间状态，不用恒真断言；另走一遍低证据提示和不相关文献恢复。
    O 段（v0.9）：N17 扫描件与 N06/A9 文字文献真实经 pdf.js 逐页画 PNG、模拟 vision 识别，核停继续/刷新去重/识别原文不标亮并走到候选选题；
    另走空白+单页失败、整篇失败重试和存储不足。所有模型响应都是模拟，普通模式 fetch 仍为 0。
+   P 段（v0.10）：真实下载 Word/Markdown 并读字节；报告/题录预览、失败重试、原生离开确认、重算 dirty、连续证据导航。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { unzipStore } from "../../../web/app/core/docx.js";
 
 const READY = "window.fgm && window.fgm.ready";
 const st = page => page.eval("window.fgm.getState()");
@@ -39,6 +41,11 @@ async function waitSaved(page, ms = 10000) {
 }
 const byCode = (state, code) => state.files.find(f => new RegExp("^" + code + "[^0-9]").test(f.name));
 
+/* savePending 只表示 300ms 防抖定时器已发出，不代表异步事务已提交；第二个窗口必须读真实会话。 */
+async function waitSessionFiles(page, count, ms = 10000) {
+  return page.waitFor("(async function(){ var db=await new Promise(function(res,rej){var q=indexedDB.open('fgm.v1');q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}}); var row=await new Promise(function(res,rej){var q=db.transaction('state').objectStore('state').get('session');q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}}); var n=(row&&row.v&&row.v.files||[]).length; db.close(); return n === " + count + "; })()", ms, 100);
+}
+
 /* 页面文字里的开发口吻（测试报告缺陷 4）：把 frame.js、placeholder.js 的注释去掉以后，看还有没有「开发步」；
    hints 是 frame.js 里 footState 各步「下一步」旁边的话（第 3 至 7 步那 5 条是纯字符串） */
 function devWordsInSources() {
@@ -52,7 +59,7 @@ function devWordsInSources() {
     if (has(strip(src), "开发步")) bad.push(name);
   }
   const hints = Array.from(frame.matchAll(/return \[true, "下一步", false, "([^"]*)"\]/g)).map(m => m[1]);
-  return { bad, hints };
+  return { bad, hints, directExport: has(frame, '直接去导出') && has(frame, '本屏可直接导出') };
 }
 /* 第 3 步「处理」用的小工具（J 段） */
 const RUN = page => page.eval("window.fgm.getRun()");
@@ -109,15 +116,20 @@ async function upload(page, samples, codes) {
 /* 处理期间盯着页面顶部和 pipeline 的 banner，记出现过哪些话，直到 until(r) 为真 */
 async function watchRun(page, until, ms = 90000) {
   const seen = new Set();
+  await page.eval("window.__watchTopHistory=[]; window.__watchTopObserver = new MutationObserver(function(){ var t=(document.getElementById('topMsg')||{}).textContent||''; if(t && window.__watchTopHistory[window.__watchTopHistory.length-1]!==t) window.__watchTopHistory.push(t); }); window.__watchTopObserver.observe(document.getElementById('topMsg'),{childList:true,subtree:true,characterData:true}); 1");
   const t0 = Date.now();
-  for (;;) {
-    const r = await RUN(page);
-    if (r.banner) seen.add(r.banner);
-    const t = await page.eval("(document.getElementById('topMsg') || {}).textContent || ''");
-    if (t) seen.add("顶部：" + t.slice(0, 40));
-    if (until(r) || Date.now() - t0 > ms) return { r, seen: Array.from(seen) };
-    await page.wait(120);
-  }
+  try {
+    for (;;) {
+      const r = await RUN(page);
+      if (r.banner) seen.add(r.banner);
+      const observed = await page.eval("window.__watchTopHistory || []");
+      const t = await page.eval("(document.getElementById('topMsg') || {}).textContent || ''");
+      for (const text of observed) if (text) seen.add("顶部：" + text.slice(0, 80));
+      if (t) seen.add("顶部：" + t.slice(0, 80));
+      if (until(r) || Date.now() - t0 > ms) return { r, seen: Array.from(seen) };
+      await page.wait(100);
+    }
+  } finally { await page.eval("window.__watchTopObserver?.disconnect(); 1"); }
 }
 const cardNames = page => page.eval("Array.from(document.querySelectorAll('#step3 .card .nm')).map(function(e){ return e.textContent.slice(0, 3).replace(/_$/, ''); })");
 const cardOf = (page, code) => page.eval("(function(){ var cs = Array.from(document.querySelectorAll('#step3 .card')); var c = cs.find(function(x){ return /^" + code + "[^0-9]/.test((x.querySelector('.nm') || {}).textContent || ''); }); return c ? c.textContent : ''; })()");
@@ -267,6 +279,8 @@ export async function run(page, env) {
   check("58 篇加进来（先算指纹去重，再一起进清单），先都是「检查中」", listed58 && s.files.length === 58 && s.checking > 0, s.files.length + " 篇，检查中 " + s.checking);
   await page.shot("09-upload-58-checking.png");
   await waitCheckingDone(page, 300000);
+  /* parseOne 先把 checking 置 false，保存该篇后才 changed/render；等最终 DOM 也收到完成状态，不能只读状态就截图。 */
+  await page.waitFor("window.fgm.getState().checking === 0 && window.fgm.getEstimate().ok && !document.getElementById('step2').textContent.includes('这些文献还没有取得实际页数')", 30000, 100);
   const parseSec = ((Date.now() - t0) / 1000).toFixed(1);
   s = await st(page);
   const pages = s.files.reduce((a, f) => a + f.pageCount, 0);
@@ -420,12 +434,13 @@ export async function run(page, env) {
 
   /* ================= G. 两个窗口（ER43） ================= */
   await waitSaved(page);
+  const savedTwoG = await waitSessionFiles(page, 2, 15000);
   const pageB = await browser.newPage(URL_MOCK);
   await pageB.waitFor(READY, 20000);
   await pageB.wait(800);
   let sb = await st(pageB);
   const lockB = await pageB.eval("localStorage.getItem('fgm.tab.v1')"), lockA = await page.eval("localStorage.getItem('fgm.tab.v1')");
-  check("后开的窗口只能看：顶部提示「已经有一个窗口在用这批文献，请回到原来的窗口」", sb.readOnly === true && has(await text(pageB, "#topMsg"), READONLY), "readOnly=" + sb.readOnly + " files=" + sb.files.length + " 锁(B里看到)=" + lockB + " 锁(A里看到)=" + lockA);
+  check("后开的窗口只能看：顶部提示「已经有一个窗口在用这批文献，请回到原来的窗口」", sb.readOnly === true && has(await text(pageB, "#topMsg"), READONLY), "readOnly=" + sb.readOnly + " files=" + sb.files.length + " 持久化两篇=" + savedTwoG + " 锁(B里看到)=" + lockB + " 锁(A里看到)=" + lockA);
   await pageB.click('[data-act="pick"]');
   await pageB.wait(300);
   sb = await st(pageB);
@@ -534,7 +549,7 @@ export async function run(page, env) {
   await page.wait(300);
   s = await st(page);
   /* v0.6（第 4 步）：第 4 屏不再是占位，是「确认」屏（按主题分组的文献）；还没有确认，所以「下一步」不可点 */
-  check("点「下一步」进第 4 屏「确认」（第 4 屏已做出来：按主题分组的文献）；还没确认，「下一步」不可点", s.step === 4 && s.maxStep === 4 && has(await text(page, "#step4"), "按主题分组的文献") && s.foot[2] === false && has(s.foot[3], "还差"), (await text(page, "#step4")).slice(0, 60));
+  check("点「下一步」进第 4 屏「确认」（第 4 屏已做出来：按主题分组的文献）；还没确认，「下一步」不可点", s.step === 4 && s.maxStep === 4 && has(await text(page, "#step4"), "分组的文献") && has(await text(page, "#step4"), "主题") && s.foot[2] === false && has(s.foot[3], "还差"), (await text(page, "#step4")).slice(0, 60));
   await clickUntil(page, '#stepper li[data-n="3"]', "window.fgm.getState().step === 3", 2, 3000);
   check("从第 4 屏回到第 3 屏，卡片还在", (await st(page)).step === 3 && (await cardNames(page)).length === 6);
 
@@ -848,7 +863,7 @@ export async function run(page, env) {
   const phAll = await page.eval("(async function(){ var m = await import('/app/ui/placeholder.js'); return [4,5,6,7].map(function(n){ return m.renderPlaceholder({ S: { started: true, files: [] } }, n); }); })()");
   check("通用占位模板在 4 个标题下都写「这一步还没有做」，没有「开发步」这类字（不冒充实际第 4 至 6 屏）", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
   const srcScan = devWordsInSources();
-  check("frame.js、placeholder.js 去掉注释以后没有「开发步」；「下一步」旁边第 4 至 7 步的 4 条话都以「还差」开头（第 3 步的话由处理流程给）", srcScan.bad.length === 0 && srcScan.hints.length === 4 && srcScan.hints.every(h => /^还差/.test(h)), JSON.stringify(srcScan));
+  check("frame.js、placeholder.js 去掉注释以后没有「开发步」；旧占位提示只保留第 4/5 屏两条，新第 6/7 屏有真实直接导出文案", srcScan.bad.length === 0 && srcScan.hints.length === 2 && srcScan.hints.every(h => /^还差/.test(h)) && srcScan.directExport, JSON.stringify(srcScan));
   check("第 5 至 7 步在步骤条上还不能点", await page.eval("document.querySelector('#stepper li[data-n=\"5\"]').classList.contains('done') === false && document.querySelector('#stepper li[data-n=\"7\"]').classList.contains('cur') === false"));
   await clickUntil(page, '#stepper li[data-n="2"]', "window.fgm.getState().step === 2", 2, 3000);
   check("能从第 3 屏回到第 2 屏；页脚变成「回到处理」", (await st(page)).step === 2 && (await text(page, "#btnNext")) === "回到处理");
@@ -979,9 +994,7 @@ export async function run(page, env) {
     check("第 6 步：每个候选选题 7 项齐全没有空项；支撑至少 2 篇文献、3 条已核实的摘录；对应 1 条缺口（TB114、AC10、AC61）", aN6.topicList.every(t => ["title", "question", "noveltyText", "valueText", "risks", "noveltyReason", "valueReason", "rankReason"].every(k => t[k]) && t.quotes.length >= 3 && new Set(t.docs).size - t.dupGroups.length >= 2 && t.gap && t.gap.id) && dts.length === 7 && ["题目", "要回答的研究问题", "对应的缺口", "新意在哪里", "价值在哪里", "支撑文献及原文摘录", "难点与风险"].every((x, i) => dts[i] === x), JSON.stringify(dts));
     check("第 6 步：对比表三项分数、总分、排序理由，旁边「AI 评分」和评分规则；「文献支撑」按 P17 由程序算（2 篇 3 条是 2 分），总分 = 35% + 35% + 30%（P17、AC38）", has(s6, "AI 评分") && has(s6, "有新意") && has(s6, "有价值") && has(s6, "文献支撑") && has(s6, "总分") && has(s6, "排序理由") && has(s6, "评分规则") && aN6.topicList.every(t => Math.abs(t.total - (t.novelty * 0.35 + t.value * 0.35 + t.support * 0.3)) < 0.051 && (t.support === 2 || t.docs.length - t.dupGroups.length >= 3)), JSON.stringify(aN6.topicList.map(t => [t.novelty, t.value, t.support, t.total])));
     check("第 6 步：研究思路提示三部分，各标「来自某篇文献的做法」（附出处和「查看原文」）或「AI 的推测」；有「选这个，生成初稿」（P22）", has(s6, "研究思路提示") && has(s6, "可能的数据或材料来源") && has(s6, "技术路线或研究设计") && has(s6, "主要难点") && has(s6, "来自某篇文献的做法") && has(s6, "AI 的推测") && has(s6, "出处：") && has(s6, "选这个，生成初稿") && (await page.eval("document.querySelectorAll('#step6 .ai-tag').length")) >= 3, "");
-    await page.eval("document.querySelector('#step6 [data-act=\"pickTopic\"]').click(); 1");
-    await page.wait(300);
-    check("第 6 步：点「选这个，生成初稿」：第 7 步还没有做，给一句说明，不报错、不跳步；页脚「下一步」仍不可点", (await st(page)).step === 6 && (await st(page)).foot[2] === false && (await toasts(page)).some(t => has(t, "初稿和导出还没有做")), JSON.stringify(await toasts(page)));
+    check("第 6 步：初稿按钮禁用并如实说明尚未提供；不选题也可从页脚直接去导出", await page.eval("document.querySelector('#step6 [data-act=\"pickTopic\"]').disabled") && has(s6, "提纲和初稿功能尚未提供") && (await st(page)).foot[2] === true && has((await st(page)).foot[3], "不选题"), (await st(page)).foot[3]);
     await page.shot("46-step6-topics.png");
     const clips6b = await page.clips("47-step6-topics", 1400);
     check("第 6 屏的长页面截图实际生成 " + clips6b.names.length + " 段（还要逐张看）", clips6b.full > 0 && clips6b.names.length === Math.ceil(clips6b.full / 1400) && clips6b.names.every(n => /^47-step6-topics-\d+\.png$/.test(n)), "页面高 " + clips6b.full + "；文件 " + clips6b.names.join("、"));
@@ -1104,6 +1117,136 @@ export async function run(page, env) {
     await setMock(page, { global: "" });
     const errsN = page.errors();
     check("第 4 步这一段页面没有报错（控制台 " + errsN.length + " 条）", errsN.length === 0, errsN.slice(0, 5).join(" || "));
+  }
+
+  /* ================= P. 第 6 步：真实导出中心、参考文献、原生离开确认和证据导航（TB301 至 TB309） ================= */
+  {
+    const clearPhasesP = async () => { for (const kind of ["group", "gap", "topic", "references"]) { await page.setSelect("#mockPhaseKind", kind); await page.setSelect("#mockPhase", ""); } };
+    const readSavedRunP = () => page.eval("(async function(){ var db=await new Promise(function(res,rej){var q=indexedDB.open('fgm.v1');q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}}); var rows=await new Promise(function(res,rej){var q=db.transaction('state').objectStore('state').getAll();q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}}); var row=rows.find(function(x){return x.k==='run'}); return {keys:rows.map(function(x){return x.k}),status:row&&row.v.status,items:Object.values((row&&row.v.items)||{}).map(function(i){return [i.id,i.proc]})}; })()");
+    const nativeCancel = async () => {
+      console.log("P 原生离开前 IndexedDB：" + JSON.stringify(await readSavedRunP()));
+      page.clearDialogs(); await page.reload(100);
+      for (let i = 0; i < 30; i++) { if (page.dialogs().some(d => d.type === "beforeunload")) { await page.handleDialog(false); await page.wait(150); console.log("P 取消离开后 IndexedDB：" + JSON.stringify(await readSavedRunP())); return true; } await page.wait(100); }
+      return false;
+    };
+    check("第 6 步版本为 step6-v0.1", await page.eval("window.fgm.version === 'step6-v0.1'"));
+    await resetToStep2(page); await clearPhasesP(); await setMock(page, { file: "", global: "", delay: "0" });
+    await upload(page, samples, ["A3", "N06", "W01", "W07"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+    await waitRun(page, "r.status === 'finished'", 90000);
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 5000);
+    await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
+    /* 同一对比表至少要有 11 条证据：四篇通过真实主题控件归入同一主题，再确认。 */
+    const mergeTopicP = await page.eval("window.fgm.analysisState().grouping.topics[0].id");
+    for (const f of (await st(page)).files) await page.setSelect('#step4 select[data-bind="analysisMove"][data-id="' + f.id + '"]', mergeTopicP);
+    await page.waitFor("Object.keys(window.fgm.analysisState().moves).length === 4", 5000, 100);
+    await clickUntil(page, '[data-act="analysisConfirm"]', "window.fgm.getState().step === 5", 2, 5000);
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    await waitSaved(page);
+    console.log("P 首次分析完成 IndexedDB：" + JSON.stringify(await readSavedRunP()));
+    check("有新结果且未导出时，原生 beforeunload 确实出现；取消后仍在原页", await nativeCancel(), "");
+    check("取消离开后结果仍在，可以进入导出中心", await page.waitFor(READY, 5000) && (await page.eval("window.fgm.getExport().available")) === true);
+    const termsP = await page.eval("(async function(){ return (await import('/app/ui/terms.js')).TERM_TEXTS; })()");
+    check("P26 八个术语都有中文解释，英文证据仍保留原文并附模拟 AI 翻译", Object.keys(termsP).length === 8 && Object.values(termsP).every(t => /[一-鿿]/.test(t)) && has(await text(page, "#step5"), "证据") && has(await text(page, "#step5"), "研究缺口"), Object.keys(termsP).join("、"));
+    for (const n of [5, 6, 7]) {
+      await clickUntil(page, n > (await st(page)).step ? "#btnNext" : '#stepper li[data-n="' + n + '"]', "window.fgm.getState().step === " + n, 2, 4000);
+      const entryP = { top: await page.eval("!document.getElementById('btnExportTop').classList.contains('hidden')"), notice: await page.eval("!document.getElementById('noticeBar').classList.contains('hidden')"), text: has(await text(page, "#noticeBar"), "结果在关闭页面后清除，请先导出"), local: n === 5 ? await page.eval("!!document.querySelector('#gapsExport [data-act=\"exportOnly\"]')") : n === 6 ? await page.eval("!!document.querySelector('#step6 [data-act=\"exportOnly\"]')") : await page.eval("!!document.querySelector('#step7 [data-act=\"exportReport\"]')") };
+      check("第 " + n + " 屏与顶部都有真实导出入口和固定提示", Object.values(entryP).every(Boolean), JSON.stringify(entryP) + " step=" + (await st(page)).step);
+    }
+    await clickUntil(page, '#stepper li[data-n="5"]', "window.fgm.getState().step === 5", 2, 4000);
+    await page.shot("63-export-step5.png");
+    await clickUntil(page, '#stepper li[data-n="6"]', "window.fgm.getState().step === 6", 2, 4000);
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 7", 2, 4000);
+    check("第 6 屏不选任何候选，页脚「直接去导出」真实进入第 7 屏；初稿按钮仍禁用", (await st(page)).step === 7 && await page.eval("document.querySelector('#step6').innerHTML === ''") && has(await text(page, "#step7"), "不生成提纲或初稿") && !has(await text(page, "#step7"), "初稿能否用于提交"), "");
+    const analysisP = await page.eval("window.fgm.getAnalysis()"), previewP = await text(page, "#step7");
+    check("导出中心的报告预览与当前页面同源：主题、缺口、候选题目和证据表一致", has(previewP, analysisP.topics[0].name) && has(previewP, analysisP.gaps[0].text) && has(previewP, analysisP.topicList[0].title) && has(previewP, "证据表") && has(previewP, "英文翻译") && has(previewP, "含 AI 生成内容"), "");
+    await page.shot("64-export-center.png"); await page.shotRect("#reportPreview", "65-report-preview.png");
+
+    await page.check("#mockDownloadFail", true);
+    await clickUntil(page, '[data-act="exportReport"]', "window.fgm.getExport().error.length > 0", 2, 5000);
+    check("人为拦截下载：顶部写「导出没有成功」并有「重试」，不能标成已导出", has(await text(page, "#topMsg"), "导出没有成功") && await page.eval("!!document.querySelector('#topMsg [data-act=\"exportRetry\"]')") && !(await page.eval("window.fgm.getExport().exported")), await text(page, "#topMsg"));
+    await clickUntil(page, '#topMsg [data-act="exportRetry"]', "window.fgm.getExport().exported && !window.fgm.getExport().busy", 2, 10000);
+    let downloadsP = [];
+    for (let i = 0; i < 50; i++) { downloadsP = browser.downloads(); if (downloadsP.filter(f => /^文献分析报告\.(docx|md)$/.test(f.name)).length === 2) break; await page.wait(100); }
+    const reportDocP = downloadsP.find(f => f.name === "文献分析报告.docx"), reportMdP = downloadsP.find(f => f.name === "文献分析报告.md");
+    check("重试后 Chrome 实际下载 docx 和 md；读取的是保存后的文件字节", !!reportDocP && reportDocP.bytes.length > 1000 && !!reportMdP && reportMdP.bytes.length > 500, downloadsP.map(f => f.name + ":" + f.bytes.length).join(", "));
+    const docPartsP = reportDocP ? unzipStore(reportDocP.bytes) : {}, xmlP = docPartsP["word/document.xml"] ? new TextDecoder().decode(docPartsP["word/document.xml"]) : "", mdP = reportMdP ? new TextDecoder("utf-8").decode(reportMdP.bytes) : "";
+    check("下载的报告与页面一致，含主题/对比表/缺口/候选/思路/文献/证据和英文 AI 翻译；无编造初稿", ["主题概览", "研究缺口清单", "候选选题", "研究思路提示", "文献清单", "证据表", "含 AI 生成内容", analysisP.topicList[0].title, analysisP.gaps[0].text].every(s => xmlP.includes(s) && mdP.includes(s)) && mdP.includes("（模拟翻译）") && !mdP.includes("开题初稿"), "docx " + (reportDocP?.bytes.length || 0) + "；md " + (reportMdP?.bytes.length || 0));
+    check("报告 docx/md 不含当前模拟 Key 的任何前缀", reportDocP && reportMdP && !reportDocP.bytes.includes(Buffer.from("mock-k")) && !reportMdP.bytes.includes(Buffer.from("mock-k")), "");
+    await page.shot("66-export-success.png");
+
+    /* 题录一次合并请求、编辑、模型失败重试、导出 */
+    const callsBeforeRefs = (await page.eval("window.fgm.modelCalls()")).filter(c => c.phase === "references").length;
+    await clickUntil(page, '[data-act="referencePreview"]', "window.fgm.getExport().referenceStatus === 'done' && window.fgm.getExport().references.length === 4", 2, 10000);
+    const refsP = await page.eval("window.fgm.getExport().references");
+    check("参考文献由纳入且出卡片文献第一页一次合并生成；4 篇、四项可编辑、标清模拟", refsP.length === 4 && (await page.eval("window.fgm.modelCalls()")).filter(c => c.phase === "references").length === callsBeforeRefs + 1 && (await page.eval("document.querySelectorAll('#referencesPreview input[data-live=\"refField\"]').length")) === 16 && has(await text(page, "#referencesPreview"), "模拟题录"), refsP.map(r => r.key).join(", "));
+    const firstRefP = refsP[0], cardBeforeP = JSON.stringify(await page.eval("window.fgm.card(" + JSON.stringify(firstRefP.id) + ")"));
+    await page.type('#referencesPreview input[data-id="' + firstRefP.id + '"][data-field="year"]', "2033");
+    check("预览里把第一年改为 2033：只改导出题录，不改分析卡片；重新标为未导出", (await page.eval("window.fgm.getExport().references"))[0].year === "2033" && cardBeforeP === JSON.stringify(await page.eval("window.fgm.card(" + JSON.stringify(firstRefP.id) + ")")) && !(await page.eval("window.fgm.getExport().exported")) && has(await text(page, "#exportStatus"), "还有结果没有导出"), "");
+    await page.setSelect("#mockPhaseKind", "references"); await page.setSelect("#mockPhase", "error");
+    await clickUntil(page, '[data-act="referencePreview"]', "window.fgm.getExport().referenceError.length > 0", 2, 15000);
+    check("题录模型失败：有说明和重试，已有分析结果及编辑后的题录不丢", has(await text(page, "#referencesPreview"), "读取题录失败") && (await page.eval("window.fgm.getExport().references"))[0].year === "2033" && cardBeforeP === JSON.stringify(await page.eval("window.fgm.card(" + JSON.stringify(firstRefP.id) + ")")), "");
+    await page.setSelect("#mockPhase", "");
+    await clickUntil(page, '[data-act="referencePreview"]', "window.fgm.getExport().referenceStatus === 'done' && window.fgm.getExport().referenceError === ''", 2, 10000);
+    check("题录重试成功且保留编辑", (await page.eval("window.fgm.getExport().references"))[0].year === "2033", "");
+    await page.shot("67-references-preview.png");
+    await clickUntil(page, '[data-act="exportReferences"]', "window.fgm.getExport().exported && !window.fgm.getExport().busy", 2, 10000);
+    check("题录导出按钮实际进入 references 导出，而非沿用上次报告状态", (await page.eval("window.fgm.getExport().lastKind")) === "references" && (await page.eval("window.fgm.getExport().exported")) === true, JSON.stringify(await page.eval("window.fgm.getExport()")));
+    for (let i = 0; i < 50; i++) { downloadsP = browser.downloads(); if (downloadsP.some(f => f.name === "参考文献表.md") && downloadsP.some(f => f.name === "参考文献表.docx")) break; await page.wait(100); }
+    const refMdP = downloadsP.find(f => f.name === "参考文献表.md"), refDocP = downloadsP.find(f => f.name === "参考文献表.docx");
+    const refTextP = refMdP ? new TextDecoder().decode(refMdP.bytes) : "";
+    const refPartsP = { md: !!refMdP, year: refTextP.includes("2033"), gbt: refTextP.includes("\\[1\\]") && refTextP.includes("\\[J\\]"), docx: !!refDocP && unzipStore(refDocP.bytes)["word/document.xml"].length > 0 };
+    check("参考文献真实下载 Word/Markdown；编辑年份和 GB/T 格式进入文件", Object.values(refPartsP).every(Boolean), JSON.stringify(refPartsP) + "；文件 " + downloadsP.map(f => f.name).join(", "));
+
+    /* 导出成功后原生刷新不提醒；先等 IndexedDB 会话写入完成，并记录真实 run 快照 */
+    const savedBeforeSuccessP = await readSavedRunP();
+    await waitSaved(page); page.clearDialogs(); await page.reload(800); await page.waitFor(READY, 10000); await page.wait(400);
+    const afterSuccessRunP = (await RUN(page)).items.map(i => [i.id, i.proc]);
+    check("导出成功后原生刷新没有 beforeunload；已导出状态恢复", page.dialogs().length === 0 && (await page.eval("window.fgm.getExport().exported")) === true && (await page.eval("window.fgm.getExport().exportedAt")) > 0, JSON.stringify({ dialogs: page.dialogs(), exported: await page.eval("window.fgm.getExport()"), savedBeforeSuccessP, afterSuccessRunP }));
+
+    /* 同一对比表清单连续回源：边界、10 次前进、文件/页码/原句和标亮 */
+    await clickUntil(page, '#stepper li[data-n="5"]', "window.fgm.getState().step === 5", 2, 5000);
+    const firstCompareP = await page.eval("(function(){ var b=document.querySelector('#step5 details.tb [data-act=\"seeAnalysis\"][data-list^=\"compare:\"]'); return b ? { list: b.dataset.list, id: b.dataset.id } : null; })()");
+    await page.click('#step5 [data-act="seeAnalysis"][data-list="' + (firstCompareP?.list || "missing") + '"]');
+    await page.waitFor("window.fgm.getState().readerOpen && window.fgm.getState().reader.evidenceCount >= 11 && !!document.querySelector('#pageView canvas')", 30000);
+    const evidenceP = await page.eval("window.fgm.evidenceList(" + JSON.stringify(firstCompareP?.list || "") + ")");
+    const runForEvidenceP = await RUN(page);
+    check("对比表进入同一证据清单：第一条时上一条禁用、下一条可用", evidenceP.length >= 11 && (await st(page)).reader.evidenceIndex === 0 && await page.eval("document.getElementById('evPrev').disabled && !document.getElementById('evNext').disabled"), JSON.stringify({ count: evidenceP.length, firstCompareP, topics: (await page.eval("window.fgm.getAnalysis()")).topics, run: runForEvidenceP.items.map(i => [i.name, i.proc, !!runForEvidenceP.cards[i.id]]), reader: (await st(page)).reader, session: { started: (await st(page)).started, files: (await st(page)).files.map(f => [f.id, f.checked]) }, savedBeforeSuccessP, afterSuccessRunP }));
+    let navigationP = true;
+    for (let i = 1; i <= 10; i++) {
+      await page.click("#evNext");
+      const expectedP = evidenceP[i];
+      const visibleP = expectedP.verified ? "window.fgm.getState().reader.highlights > 0" : "window.fgm.getState().reader.highlights === 0 && document.getElementById('readerNote').textContent.includes('未核实')";
+      const ok = await page.waitFor("window.fgm.getState().reader.evidenceIndex === " + i + " && window.fgm.getState().reader.fileId === " + JSON.stringify(expectedP.docId) + " && window.fgm.getState().reader.quote === " + JSON.stringify(expectedP.quote) + " && " + visibleP, 15000, 100);
+      const r = await st(page);
+      if (!ok || r.reader.fileId !== expectedP.docId || r.reader.page !== expectedP.page || r.reader.quote !== expectedP.quote || r.reader.verified !== !!expectedP.verified || (expectedP.verified ? r.reader.highlights < 1 : r.reader.highlights !== 0)) { navigationP = false; break; }
+    }
+    check("连续点下一条 10 次：每条都打开正确文件、页码、原句并真实标亮", navigationP, navigationP ? "10/10" : JSON.stringify((await st(page)).reader));
+    await page.click("#evPrev"); await page.waitFor("window.fgm.getState().reader.evidenceIndex === 9", 10000);
+    for (let i = 9; i < evidenceP.length; i++) await page.click("#evNext");
+    await page.waitFor("window.fgm.getState().reader.evidenceIndex === " + (evidenceP.length - 1), 20000, 100);
+    check("证据导航边界：最后一条下一条禁用；上一条仍可返回", await page.eval("document.getElementById('evNext').disabled && !document.getElementById('evPrev').disabled"), "");
+    await page.shotRect("#reader", "68-evidence-navigation.png"); await page.click("#readerClose");
+    await page.wait(350); /* 等原文栏 0.2 秒收起过渡结束，再真实点击确认屏控件。 */
+
+    /* 重算预估、实际本轮用量、dirty 与卡片不重发 */
+    await clickUntil(page, '#stepper li[data-n="4"]', "window.fgm.getState().step === 4", 2, 5000);
+    const cardsBeforeRecalc = JSON.stringify((await RUN(page)).cards), callsBeforeRecalc = await page.eval("window.fgm.modelCalls()"), groupBeforeRecalc = (await page.eval("window.fgm.getAnalysis()")).requestsByPhase.group || 0;
+    for (const code of ["W01"]) {
+      const id = (await st(page)).files.find(f => f.name.startsWith(code)).id;
+      await page.check('#step4 input[data-bind="analysisExclude"][data-id="' + id + '"]', false);
+    }
+    const recalcTextP = await text(page, "#step4");
+    check("重算前确认屏显示预计费用、时间和只重算缺口/选题；dirty=true", has(recalcTextP, "重算预计（估算）") && has(recalcTextP, "费用约") && has(recalcTextP, "分钟") && has(recalcTextP, "不重新请求要点卡片") && (await page.eval("window.fgm.getAnalysis().dirty")) === true, JSON.stringify({ excluded: (await page.eval("window.fgm.getAnalysis()")).excluded, dirty: (await page.eval("window.fgm.getAnalysis()")).dirty, text: recalcTextP.slice(-1000) }));
+    await clickUntil(page, '[data-act="analysisConfirm"]', "window.fgm.getState().step === 5", 2, 5000);
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    const afterRecalcP = await page.eval("window.fgm.modelCalls()"), analysisAfterP = await page.eval("window.fgm.getAnalysis()");
+    check("重算只发缺口/选题请求：卡片内容不变、card 请求 0 新增、group 不增加", JSON.stringify((await RUN(page)).cards) === cardsBeforeRecalc && afterRecalcP.filter(c => c.phase === "card").length === callsBeforeRecalc.filter(c => c.phase === "card").length && (analysisAfterP.requestsByPhase.group || 0) === groupBeforeRecalc && analysisAfterP.dirty === false && analysisAfterP.lastUsage && analysisAfterP.lastUsage.requests === 2 && analysisAfterP.lastDurationMs != null, JSON.stringify(analysisAfterP.requestsByPhase));
+    await clickUntil(page, '#stepper li[data-n="4"]', "window.fgm.getState().step === 4", 2, 5000);
+    check("重算后确认屏显示本轮实际用量、费用和用时；新结果重新标未导出", has(await text(page, "#recalcActual"), "最近一次生成的实际结果") && has(await text(page, "#recalcActual"), "用时约") && !(await page.eval("window.fgm.getExport().exported")), await text(page, "#recalcActual"));
+    check("重算产生新结果后，原生离开确认重新出现", await nativeCancel(), "");
+    await clickUntil(page, "#btnExportTop", "window.fgm.getState().step === 7", 2, 5000);
+    await clickUntil(page, '[data-act="exportReport"]', "window.fgm.getExport().exported && !window.fgm.getExport().busy", 2, 10000);
   }
 
   /* ================= K. 普通模式（不带 ?mock=1） ================= */

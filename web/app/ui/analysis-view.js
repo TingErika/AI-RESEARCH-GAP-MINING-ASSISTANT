@@ -1,4 +1,4 @@
-/* 第 4、5、6 屏共用的小块 HTML（v0.3）：证据、识别文字核实状态、研究思路标识、评分规则。
+/* 第 4 至 7 屏共用的小块 HTML（v0.4）：证据、list/i 导航语义、识别核实、研究思路和评分。
    文字、按钮名照 05-原型/index.html 第 4 至 6 步和 04 的 4.5 至 4.7、P9、P16、P22、P48。所有显示到页面上的文字都经过 escapeHtml。
    v0.2（2026-12-03）：无效研究思路出处显示「未核实」，不使用「AI 的推测」标签。 */
 
@@ -35,7 +35,7 @@ export function scoringRuleHtml() {
 }
 
 /* 「查看原文」统一走这里：已核实的跳页并标亮；未核实的只跳页并说明（reader 自己会写说明） */
-export function openEvidence(ctx, q, fileId) {
+export function openEvidence(ctx, q, fileId, nav = {}) {
   if (!q) return;
-  ctx.reader.open({ fileId: fileId || q.docId, page: q.page || 1, quote: q.quote, verified: q.verified !== false });
+  ctx.reader.open({ fileId: fileId || q.docId, page: q.page || 1, quote: q.quote, verified: q.verified !== false, list: nav.list || "", index: Number.isInteger(nav.index) ? nav.index : null });
 }

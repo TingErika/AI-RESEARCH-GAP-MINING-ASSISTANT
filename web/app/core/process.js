@@ -1,4 +1,4 @@
-/* 逐篇处理的流程（04 的 TB107 至 TB110、TB118、TB120、TB201；P2、P3、P8 至 P10、P32、P34、P37 至 P39、P48）。 v0.8。
+/* 逐篇处理的流程（04 的 TB107 至 TB110、TB118、TB120、TB201；P2、P3、P8 至 P10、P32、P34、P37 至 P39、P48）。 v0.9。
    这一段只有核心逻辑，没有界面：页面第二段按这里的接口画第 3 屏。
 
    createPipeline({ model, getDoc, clock?, concurrency?, prices?, store?, ocr? }) 返回 p：
@@ -32,7 +32,8 @@
 /* v0.5（2026-12-02，W07 的缺陷）：汇总核对时把截短的摘录（quoteForSummary）一起交给 parseCard，照抄截短文字的算一致、卡片用完整原文。
    v0.6（2026-12-03）：清空并重来时换成新的调度器，隔离上一轮的事件和尚未派发的请求，避免新一轮全部等待。
    v0.7（2026-12-03）：处理状态按快照串行存盘，恢复读取先等当前存储的写入队列，避免确认继续后的 running 被旧 stopped 覆盖；空 enqueue 不再写出空白 idle 状态。
-   v0.8（2026-12-04）：页级 OCR、并行与页状态恢复；卡片恢复时先合并已存识别文字。 */
+   v0.8（2026-12-04）：页级 OCR、并行与页状态恢复；卡片恢复时先合并已存识别文字。
+   v0.9（2026-12-04）：清空并重来属于新会话，同时解除上一轮存储不足的停止保存状态。 */
 
 import { createRunner, createRealClock } from "./runner.js";
 import { buildCardRequest, buildSummaryRequest, buildTranslateRequest, segmentPages, textPages, chunkCards, quoteForSummary, CARD_LIMITS } from "./card-prompt.js";
@@ -628,6 +629,7 @@ export function createPipeline(options = {}) {
       listenRunner(runner);
       active = 0;
       run = freshRun();
+      storageFull = false;
       for (const k of Object.keys(cards)) delete cards[k];
       usage = { total: emptyUsage(), perDoc: {} };
       setBanner("");

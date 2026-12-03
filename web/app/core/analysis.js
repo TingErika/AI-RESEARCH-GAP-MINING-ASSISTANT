@@ -1,4 +1,4 @@
-/* 归类、缺口、选题的流程和状态（v0.3；04 的 TB112 至 TB114、TB116、TB119、TB204；4.5 至 4.7、4.10.3 至 4.10.5）。
+/* 归类、缺口、选题的流程和状态（v0.4；新增 TB307 重算估算与本轮实际用量）。
    只有核心逻辑，没有界面：页面按这里的接口画第 4、5、6 屏。
 
    createAnalysis({ model, clock?, retryDelaysMs?, maxRetries?, timeoutMs?, store?, prices?, now?, hasKey? }) 返回 a：
@@ -29,11 +29,19 @@ import { failureFromError, failureInfo, FAIL_KINDS } from "./failures.js";
 import { emptyUsage, addUsage, usageWithCost, MOCK_PRICES, isPriceTable } from "./pricing.js";
 import { isSimplifiedChinese } from "./card-parse.js";
 import { isEvidence } from "./verify.js";
+import { estimateRevision } from "./estimate.js";
 
 export const GEN = Object.freeze({ IDLE: "idle", GAP: "gap", TOPIC: "topic", DONE: "done", GAP_FAILED: "gap-failed", TOPIC_FAILED: "topic-failed" });
 export const GROUP = Object.freeze({ IDLE: "idle", RUNNING: "running", DONE: "done", FAILED: "failed" });
 const UNASSIGNED = "未归类";
 const KEY = "analysis";
+
+const usageDiff = (after, before) => {
+  const out = emptyUsage();
+  for (const k of Object.keys(out)) out[k] = (after?.[k] || 0) - (before?.[k] || 0);
+  if (after?.cacheHitTokens || before?.cacheHitTokens) out.cacheHitTokens = (after?.cacheHitTokens || 0) - (before?.cacheHitTokens || 0);
+  return out;
+};
 
 const fresh = () => ({
   version: 1,
@@ -53,6 +61,7 @@ const fresh = () => ({
   usage: emptyUsage(),
   dirty: false,           /* 确认以后又改了纳入、归类或研究方向，还没重算 */
   dirtyAt: null,
+  lastUsage: null, lastDurationMs: null,
 });
 
 export function createAnalysis(options = {}) {
@@ -246,6 +255,7 @@ export function createAnalysis(options = {}) {
   }
   async function generate(from = "gap") {
     const seq = ++runSeq;
+    const usageAtStart = S.usage, startedC = clock.now();
     activeRevision = changeSeq;
     const recalc = S.confirmed && (S.gaps != null || from === "topic");
     S.recalc = recalc;
@@ -257,6 +267,7 @@ export function createAnalysis(options = {}) {
       if (from === "gap") await genGaps();
       if (seq !== runSeq) return;
       await genTopics();
+      if (S.phase === GEN.DONE) { S.lastUsage = usageDiff(S.usage, usageAtStart); S.lastDurationMs = Math.max(0, clock.now() - startedC); }
     } catch (e) {
       if (seq !== runSeq) return;
       const step = S.phase === GEN.TOPIC ? "topic" : "gap";
@@ -361,7 +372,7 @@ export function createAnalysis(options = {}) {
       generate(from);
       return { ok: true, step: from };
     },
-    /* 页脚「下一步」（第 4、5 屏）；第 6 屏由 frame.js 定（第 7 步还没有做） */
+    /* 页脚「下一步」（第 4、5 屏）；第 6 屏由 frame.js 提供直接导出路线 */
     footState(n) {
       if (n === 4) {
         if (S.confirmed && S.phase === GEN.DONE) return [true, "下一步", true, "缺口和候选选题已生成，可以进入下一步" + (S.dirty ? "（确认内容改过，还没重算）" : "")];
@@ -388,6 +399,11 @@ export function createAnalysis(options = {}) {
       const pt = priceTable();
       return { ...usageWithCost(S.usage, pt), priceText: pt ? pt.label : "还没有算" };
     },
+    recalcEstimate() { return estimateRevision({ docs: includedDocs().length, prices: priceTable() }); },
+    lastRunReport() {
+      const pt = priceTable();
+      return { ...usageWithCost(S.lastUsage || emptyUsage(), pt), priceText: pt ? pt.label : "还没有算", durationMs: S.lastDurationMs };
+    },
     state() { return S; },
     snapshot() {
       const topics = a.effectiveTopics();
@@ -400,7 +416,7 @@ export function createAnalysis(options = {}) {
         gaps: S.gaps, topicList: S.topics,
         versions: versions().map(p => [docs.get(p.a.id)?.name, docs.get(p.b.id)?.name]),
         fail: S.fail ? { step: S.fail.step, kind: S.fail.info.kind, message: S.fail.info.message } : null,
-        timings: { ...S.timings }, usage: { ...S.usage }, canConfirm: a.canConfirm(), busy: a.busy(), requests: options.model.calls?.length ?? null,
+        timings: { ...S.timings }, usage: { ...S.usage }, lastUsage: S.lastUsage ? { ...S.lastUsage } : null, lastDurationMs: S.lastDurationMs, canConfirm: a.canConfirm(), busy: a.busy(), requests: options.model.calls?.length ?? null,
         requestsByPhase: (options.model.calls || []).reduce((m, c) => { if (c.phase !== "card" && c.phase !== "summary" && c.phase !== "translate") m[c.phase] = (m[c.phase] || 0) + 1; return m; }, {}),
       };
     },

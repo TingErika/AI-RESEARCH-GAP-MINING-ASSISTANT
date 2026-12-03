@@ -1,16 +1,18 @@
-/* 第 4 步「确认」这一屏（04 的 4.5、TB112、TB119；P12、P13、P19、P25、P31、P35、P39、P42、ER42、ER50）。
+/* 第 4 步「确认」（v0.3）：归类把关、TB307 重算估算与本轮实际用量。
    页面上有什么：按主题分组的文献清单（主题名称、篇数、代表文献、主要结论带出处），每篇一行：纳入勾选、文献、主题（可换、可新建）、要点卡片入口、提示
    （疑似同一研究的不同版本、因标记为不相关而没有纳入、能用的证据太少）；「我的研究方向」的填写框（选填，带说明和示例）；
    「确认，生成缺口」按钮和旁边的一句话；P39 的顶部提示（可以点「继续」）；「全部恢复纳入」。
    三件事都可以不改：文献默认全部纳入，归类默认用工具给的，研究方向默认空着（AC34）。
    v0.2（2026-12-03）：修复新建主题的取值；题录只显示专用的一行；确认、重算和待重算提示读取分析状态，不读无关的全局字段。 */
 
-import { escapeHtml as esc } from "../core/util.js";
+import { escapeHtml as esc, formatTokens, formatDuration } from "../core/util.js";
+import { costText, NO_PRICE_TEXT } from "../core/pricing.js";
 import { $ } from "./frame.js";
 import { cardHtml } from "./card-view.js";
 import { aiTag, AI_TAG, docLabel, shortName } from "./analysis-view.js";
 import { P19_PLACEHOLDER, P19_NOTE, P25_REASON, P31_FEW, MAX_REPS } from "../core/analysis-util.js";
 import { MIN_VERIFIED } from "../core/verify.js";
+import { term } from "./terms.js";
 
 export const CONFIRM_LEAD = "生成缺口之前，请你把关一次。三件事都可以不改，每一项都有默认值。";
 export const CONFIRM_STEPS = ["剔除不想纳入分析的文献：取消勾选就行。", "修改工具给的文献归类：给文献换一个主题。", "填写我的研究方向（选填）：告诉工具你大概想做的方向。"];
@@ -38,6 +40,7 @@ export function createConfirmScreen(ctx, { a }) {
     if (a.busy() && a.state().confirmed) h += '<div class="box blue" id="recalcBox"><b>正在重算</b>缺口和选题，请稍等。要点卡片不重算。</div>';
     h += topicsHtml();
     h += directionHtml();
+    h += recalcHtml();
     h += confirmBoxHtml();
     return h;
   }
@@ -62,7 +65,7 @@ export function createConfirmScreen(ctx, { a }) {
     const topics = a.effectiveTopics();
     const titles = a.titleOnlyDocs();
     const pairs = a.versions();
-    let h = '<h2 class="sub">按主题分组的文献</h2><div class="row">' + aiTag(AI_TAG) + '<span class="small muted">主题名称、主要结论的概括由模型生成；可以把文献移到别的主题，或者新建主题；不能改主题名称。</span></div>';
+    let h = '<h2 class="sub">按' + term("主题") + '分组的文献</h2><div class="row">' + aiTag(AI_TAG) + '<span class="small muted">主题名称、主要结论的概括由模型生成；可以把文献移到别的主题，或者新建主题；不能改主题名称。</span></div>';
     if (!topics.length && !titles.length) h += '<p class="muted">还没有出了要点卡片的文献。</p>';
     for (const t of topics) {
       const inc = t.docs.filter(id => a.isIncluded(id));
@@ -112,6 +115,16 @@ export function createConfirmScreen(ctx, { a }) {
     return '<div class="box"><label class="fld"><span class="t">我的研究方向（选填）</span><input type="text" data-live="analysisDirection" id="directionIn" value="' + esc(a.state().direction) + '" placeholder="' + esc(P19_PLACEHOLDER) + '" style="min-width:420px"><span class="exp">' + esc(P19_NOTE) + "</span></label></div>";
   }
 
+  function recalcHtml() {
+    if (!a.state().confirmed) return "";
+    const est = a.recalcEstimate(), actual = a.lastRunReport();
+    let h = '<div class="box" id="recalcEstimate"><b>重算预计（估算）</b>：';
+    h += est.ok ? '费用约 ' + est.cost.low + ' 至 ' + est.cost.high + ' 元；用时约 ' + est.minutes.low + ' 至 ' + est.minutes.high + ' 分钟。只重算缺口和选题，不重新请求要点卡片。' : '费用和用时暂时估不出来：' + esc(est.reasons.join("、"));
+    h += '</div>';
+    if (actual.durationMs != null) h += '<div class="box green" id="recalcActual"><b>最近一次生成的实际结果</b>：输入 ' + formatTokens(actual.inputTokens) + '、输出 ' + formatTokens(actual.outputTokens) + ' tokens；费用：' + esc(actual.costYuan == null ? NO_PRICE_TEXT : costText(actual.costYuan)) + '；用时约 ' + formatDuration(actual.durationMs / 1000) + '。</div>';
+    return h;
+  }
+
   function confirmBoxHtml() {
     const c = a.canConfirm();
     const n = a.includedDocs().length;
@@ -159,7 +172,7 @@ export function createConfirmScreen(ctx, { a }) {
   frame.act("analysisRetry", () => { const r = a.retry(); if (!r.ok) frame.toast(r.reason, "warn"); });
   frame.act("lowOk", () => a.dismissLow());
   frame.act("restoreAll", () => { a.restoreAll(); frame.toast("已全部恢复纳入", "ok"); });
-  frame.act("seeAnalysis", ds => ctx.openEvidence({ id: ds.id, page: +ds.page, quote: ds.quote, verified: true }, ds.id));
+  frame.act("seeAnalysis", ds => ctx.openEvidence({ id: ds.id, page: +ds.page, quote: ds.quote, verified: !ds.unverified }, ds.id, { list: ds.list, index: Number(ds.i) }));
   frame.act("seeDoc", ds => { ctx.reader.open({ fileId: ds.id, page: 1 }); });
   frame.bind("analysisExclude", (ds, el) => { a.exclude(ds.id, !el.checked); refresh(); });
   frame.bind("analysisMove", (ds, el) => doMove(ds, el));

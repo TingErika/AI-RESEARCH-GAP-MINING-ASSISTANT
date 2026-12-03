@@ -1,4 +1,4 @@
-/* 要点卡片、分析与扫描页识别的模拟接口（04 的 TB120、TB201、P46）。v0.4（2026-12-04）：加明确标「模拟 OCR」的逐页响应和失败场景。网址带 ?mock=1 才启用，不接真厂商、不发网络请求。
+/* 卡片、分析、OCR 与参考文献的模拟接口（v0.5；TB120、TB201、TB305、P46）。只在 ?mock=1 使用，不发网络请求。
    和 model.js 的 createMockModel 同一套调用方式（chat(request) → { ok, content, usage, elapsedMs, model } 或抛 ModelError），
    不同的是：正常情况下返回的卡片，摘录真的取自这一篇文献在请求里读出的文字（每一页前面的【第 N 页】标记之后），页码也对，这样核实才过得去。
 
@@ -41,6 +41,7 @@ import { OUTCOME, ModelError } from "./model.js";
 import { unmarkPages } from "./card-prompt.js";
 import { CARD_ITEMS, NOT_FOUND, INVALID } from "./card-parse.js";
 import { mockAnalysis, ANALYSIS_PHASES, EXTRA_SCENARIOS } from "./mock-analysis.js";
+import { mockReferences } from "./mock-references.js";
 
 export const SCENARIOS = Object.freeze({
   OK: "ok", TIMEOUT: "timeout", ERROR: "error", NETWORK: "network", RATE_LIMIT: "rate_limit", QUOTA: "quota",
@@ -135,6 +136,7 @@ function applyScenario(scenario, request, phase, state) {
   /* 这一次请求正常时该返回什么：汇总按汇总的规矩（只从输入的摘录里挑）、翻译按句数、其余按请求里的页文字 */
   const normal = () => {
     if (phase === "ocr") return JSON.stringify({ text: mockOcrText(ocrPage) });
+    if (phase === "references") return mockReferences(request);
     if (phase === "summary") return JSON.stringify({ items: summaryItems(parseSummaryInput(request.messages?.[1]?.content)) });
     if (phase === "translate") {
       let n = 0;

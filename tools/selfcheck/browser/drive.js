@@ -1,4 +1,4 @@
-/* 用 DevTools 协议驱动无头 Chrome（Node 22 以上，自带 WebSocket 和 fetch）。改造自原型阶段的驱动。
+/* 用 DevTools 协议驱动无头 Chrome（v0.3：真实下载字节与原生 beforeunload 对话框）。
    用法见 run.js。这里提供：
      startServer(port)        启动 tools/serve.js，等它能连上，返回 { stop() }
      launch(opts)             启动 Chrome（临时配置目录），返回 browser 对象：
@@ -76,7 +76,9 @@ async function targets(port, type) {
 export async function launch({ port = 9500 + Math.floor(Math.random() * 400), width = 1366, height = 900, profileDir, shotsDir, chrome = CHROME } = {}) {
   fs.mkdirSync(path.join(profileDir, "Default"), { recursive: true });
   fs.mkdirSync(shotsDir, { recursive: true });
-  /* 下载落到临时目录，连续下载不拦（这一段不下载，留着备用） */
+  const downloadDir = path.join(profileDir, "downloads");
+  fs.mkdirSync(downloadDir, { recursive: true });
+  /* 下载落到临时目录，开发自测读取真实保存的文件 */
   fs.writeFileSync(path.join(profileDir, "Default", "Preferences"), JSON.stringify({
     download: { default_directory: path.join(profileDir, "downloads"), prompt_for_download: false, directory_upgrade: true },
     profile: { default_content_setting_values: { automatic_downloads: 1 } },
@@ -105,7 +107,7 @@ export async function launch({ port = 9500 + Math.floor(Math.random() * 400), wi
   async function openPage(targetId) {
     const t = (await targets(cur.port, "page")).find(x => x.id === targetId);
     if (!t) throw new Error("找不到这个标签页：" + targetId);
-    return makePage(await cdp(t.webSocketDebuggerUrl), targetId, { width, height, shotsDir });
+    return makePage(await cdp(t.webSocketDebuggerUrl), targetId, { width, height, shotsDir, downloadDir });
   }
   async function newPage(url) {
     const r = await cur.client.send("Target.createTarget", { url: url || "about:blank" });
@@ -132,6 +134,7 @@ export async function launch({ port = 9500 + Math.floor(Math.random() * 400), wi
       return newPage("about:blank");
     },
     newPage,
+    downloads() { return fs.readdirSync(downloadDir).filter(n => !n.endsWith(".crdownload")).map(name => { const file = path.join(downloadDir, name); return { name, path: file, bytes: fs.readFileSync(file) }; }); },
     async closePage(p) { try { await cur.client.send("Target.closeTarget", { targetId: p.targetId }); } catch { /* 已经关了 */ } p.close(); },
     kill,
     /* 强行结束以后，用同一个配置目录（同一份 localStorage 和 IndexedDB）再开一个，换一个调试端口。返回新的端口 */
@@ -143,9 +146,10 @@ export async function launch({ port = 9500 + Math.floor(Math.random() * 400), wi
   };
 }
 
-function makePage(client, targetId, { width, height, shotsDir }) {
+function makePage(client, targetId, { width, height, shotsDir, downloadDir }) {
   const logs = [];
   const fileChoosers = [];
+  const dialogs = [];
   client.on(m => {
     if (m.method === "Runtime.exceptionThrown") {
       const d = m.params.exceptionDetails;
@@ -158,6 +162,7 @@ function makePage(client, targetId, { width, height, shotsDir }) {
       logs.push("LOG-" + m.params.entry.level.toUpperCase() + " " + m.params.entry.text + (m.params.entry.url ? "  " + m.params.entry.url : ""));
     }
     if (m.method === "Page.fileChooserOpened") fileChoosers.push(m.params);
+    if (m.method === "Page.javascriptDialogOpening") dialogs.push({ ...m.params, at: Date.now() });
     if (m.method === "Inspector.targetCrashed") logs.push("CRASH 页面崩了");
   });
   const q = sel => JSON.stringify(sel);
@@ -169,6 +174,7 @@ function makePage(client, targetId, { width, height, shotsDir }) {
       await client.send("DOM.enable");
       await client.send("Log.enable");
       await client.send("Page.setInterceptFileChooserDialog", { enabled: true });
+      await client.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadDir });
       await client.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     },
     close() { client.close(); },
@@ -276,6 +282,9 @@ function makePage(client, targetId, { width, height, shotsDir }) {
     async clearUserAgent() { await client.send("Emulation.setUserAgentOverride", { userAgent: "" }); },
     errors() { return logs.slice(); },
     takeFileChoosers() { const f = fileChoosers.slice(); fileChoosers.length = 0; return f; },
+    dialogs() { return dialogs.slice(); },
+    clearDialogs() { dialogs.length = 0; },
+    handleDialog(accept) { return client.send("Page.handleJavaScriptDialog", { accept: !!accept }); },
   };
   return page.init().then(() => page);
 }

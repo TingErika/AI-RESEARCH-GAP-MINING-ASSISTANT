@@ -1,4 +1,4 @@
-/* 应用状态和它的保存（页面这一段的 glue）。
+/* 应用状态和保存（v0.3：会话额外保存导出时间，供原生离开提醒恢复）。
    会话（清单、走到哪一步、测试连接的结果）存 IndexedDB 的 state 仓，键 session；文献文件和每页文字存 docs 仓；
    Key、厂商、模型选择存 localStorage（数据 16）；几个标记存 localStorage；窗口锁存 localStorage。
    存不下时抛 StorageFullError，这里接住，记 S.storageFull，以后不再保存新的东西（04 的 ER26）。 */
@@ -20,7 +20,7 @@ export function freshState() {
     id: uid(), step: 1, maxStep: 1, tested: false, testRes: null, files: [],
     started: false, stopped: false, finished: false, usedVendor: "", usedModel: "",
     /* 以下几项不存 */
-    readOnly: false, storageFull: false, reloadMsg: false, closed: false, savedAt: 0, exported: true,
+    readOnly: false, storageFull: false, reloadMsg: false, closed: false, savedAt: 0, exported: true, exportedAt: 0,
   };
 }
 
@@ -32,7 +32,7 @@ function snapshot(S) {
   });
   return {
     id: S.id, step: S.step, maxStep: S.maxStep, tested: S.tested, testRes: S.testRes, files,
-    started: S.started, stopped: S.stopped, finished: S.finished, usedVendor: S.usedVendor, usedModel: S.usedModel, exported: S.exported,
+    started: S.started, stopped: S.stopped, finished: S.finished, usedVendor: S.usedVendor, usedModel: S.usedModel, exported: S.exported, exportedAt: S.exportedAt,
   };
 }
 

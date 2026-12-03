@@ -1,6 +1,6 @@
-/* 第 6 步「看选题」这一屏（04 的 4.7、TB114；P12、P17、P18、P22、ER42、ER49）。
+/* 第 6 步「看选题」（v0.2；04 的 4.7、TB114、TB301、TB302、TB306）。
    页面上有什么：3 至 5 个候选选题按总分从高到低；对比表（三项分数、总分、排序理由，旁边「AI 评分」和评分规则）；每个选题的 7 项内容、研究思路提示
-   （「来自某篇文献的做法」附出处，或「AI 的推测」）；「查看原文」；「选这个，生成初稿」（第 7 步还没有做，点了给一句说明）。
+   （「来自某篇文献的做法」附出处，或「AI 的推测」）；「查看原文」；「选这个，生成初稿」保留但禁用，第四组再实现。
    合格的候选不足 3 个时写明原因和三个办法；一个也没有时指回步骤 5。 */
 
 import { escapeHtml as esc } from "../core/util.js";
@@ -9,6 +9,7 @@ import { P15_WAYS, IDEA_PARTS, IDEA_FROM_DOC, IDEA_AI, MIN_TOPICS } from "../cor
 import { resolveIdeas } from "../core/analysis-prompt.js";
 import { GEN } from "../core/analysis.js";
 import { ER42_NO_KEY } from "../core/analysis-util.js";
+import { term } from "./terms.js";
 
 export const TOPICS_LEAD = "给出 3 至 5 个带证据的候选选题，并排比较、排序。";
 export const PICK_BUTTON = "选这个，生成初稿";
@@ -20,7 +21,7 @@ export function createTopicsScreen(ctx, { a }) {
   const dirty = () => { if (renderTimer) return; renderTimer = setTimeout(() => { renderTimer = null; refresh(); }, 60); };
 
   function render() {
-    let h = "<h1>6 看选题</h1><p class=\"lead\">" + TOPICS_LEAD + "</p>";
+    let h = "<h1>6 看选题</h1><p class=\"lead\">" + TOPICS_LEAD.replace("候选选题", term("候选选题")) + "</p>";
     if (!S.started) return h + '<div class="box gray">还没有开始分析。回到「上传」点「开始分析」。</div>';
     const st = a.state();
     if (st.phase === GEN.TOPIC_FAILED) return h + '<div class="box red"><b>生成候选选题失败。</b>' + esc(st.fail.info.message) + ' 缺口清单还在。<div class="row" style="margin-top:6px"><button type="button" data-act="analysisRetry">重试</button><button type="button" data-act="nav" data-n="5">回到看缺口</button></div></div>';
@@ -51,15 +52,13 @@ export function createTopicsScreen(ctx, { a }) {
       h += '<details class="topic" id="topic-' + esc(t.id) + '"' + (i === 0 ? " open" : "") + '><summary>' + (i + 1) + ". " + esc(t.title) + ' <span class="small muted">总分 ' + t.total.toFixed(1) + "</span></summary>" +
         '<dl class="kv">' + dl.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + v + "</dd>").join("") + "</dl>";
       h += '<h4 style="margin:8px 0 4px">研究思路提示</h4><div class="row">' + aiTag(AI_TAG) + '<span class="small muted">标「' + esc(IDEA_FROM_DOC) + '」的附出处；标「' + esc(IDEA_AI) + '」的是模型的推测。</span></div>' + ideas.map(x => '<div class="it"><b>' + esc(x.name) + "</b>：" + esc(x.text) + " " + ideaTag(x.from) + (x.quote ? ' <span class="small">出处：' + docLabel(x.quote.key) + " 第 " + esc(x.quote.page) + ' 页 <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(x.quote.docId) + '" data-page="' + esc(x.quote.page) + '" data-quote="' + esc(x.quote.quote) + '">查看原文</button></span>' : "") + "</div>").join("");
-      h += '<div class="row" style="margin-top:8px"><button type="button" class="primary" data-act="pickTopic" data-id="' + esc(t.id) + '"' + (noKey ? " disabled" : "") + ">" + PICK_BUTTON + "</button>" + (noKey ? '<span class="small muted">' + esc(ER42_NO_KEY) + "</span>" : "") + "</div></details>";
+      h += '<div class="row" style="margin-top:8px"><button type="button" class="primary" data-act="pickTopic" data-id="' + esc(t.id) + '" disabled>' + PICK_BUTTON + "</button><span class=\"small muted\">提纲和初稿功能尚未提供；本步可核对选题并直接导出报告。</span>" + (noKey ? '<span class="small muted">' + esc(ER42_NO_KEY) + "</span>" : "") + "</div></details>";
     });
     h += '<div class="row"><button type="button" data-act="exportOnly">直接去导出</button></div>';
     return h;
   }
 
-  /* 第 7 步还没有做：点了告诉使用者 */
-  frame.act("pickTopic", ds => { S.pickedTopic = ds.id; ctx.save(); frame.toast("初稿和导出还没有做，这是第 7 步的内容", "warn"); refresh(); });
-  frame.act("exportOnly", () => frame.toast("导出还没有做", "warn"));
+  /* 初稿按钮保持禁用；导出动作由 frame 接往真实导出中心。 */
   a.on(e => { if (S.step === 6) dirty(); });
 
   return { render, refresh };

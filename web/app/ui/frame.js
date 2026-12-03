@@ -1,4 +1,4 @@
-/* 页面框架：步骤条、页脚、顶部提示、弹层、提示消息、文献清单抽屉、浏览器提示、事件绑定。
+/* 页面框架（v0.7）：向导、真实导出入口、提示、抽屉、原文与事件绑定。
    布局、文字、按钮名照 05-原型/index.html。所有显示到页面上的文字都经过 escapeHtml。
    v0.4（2026-12-02，外观重做）：步骤条的编号和名字各包一层 span 给样式用（文字不变）；提示消息只是改了显示的位置（样式），行为不变。
    v0.5（第 4 步，2026-12-02）：第 4、5 屏「下一步」的规则交给归类、缺口、选题的流程定（ctx.analysis.footState）；没有接上时还是原来的几句；
@@ -14,7 +14,7 @@ export const $ = id => document.getElementById(id);
 export const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 export const escAttr = esc;
 
-const READONLY_OK = /^(nav|lib|drawerClose|see|seeQuote|seeAnalysis|seeDoc)$/;   /* 只能看的窗口还允许阅读和核对原文 */
+const READONLY_OK = /^(nav|lib|drawerClose|see|seeQuote|seeAnalysis|seeDoc|exportTop|exportOnly|exportReport|exportReferences|exportRetry)$/;   /* 只能看的窗口还允许阅读和核对原文 */
 
 export function createFrame(ctx) {
   const { S } = ctx;
@@ -85,8 +85,11 @@ export function createFrame(ctx) {
         case 5:
           if (ctx.analysis && ctx.analysis.footState(5)) return ctx.analysis.footState(5);
           return [true, "下一步", false, "还差：候选选题还没有出来"];
-        case 6: return [true, "下一步", false, "还差：还没有选定选题"];
-        default: return [true, "下一步", false, "还差：初稿还没有写，结果还没有导出"];
+        case 6: {
+          const canExport = ctx.analysis?.state().phase === "done" && ctx.analysis?.state().gaps !== null;
+          return [true, "直接去导出", !!canExport, canExport ? "可以不选题，直接进入导出中心" : "还差：候选选题还没有生成完"];
+        }
+        default: return [false, "下一步", false, "本屏可直接导出，不需要进入其它步骤"];
       }
     },
     renderFoot() {
@@ -101,6 +104,8 @@ export function createFrame(ctx) {
       if (S.readOnly) { frame.topMsg("<b>" + esc(READONLY_MSG) + "。</b> <span class=\"small\">这个窗口只能看，不能改任何东西。</span>", "amber"); return; }
       if (S.storageFull) { frame.topMsg("<b>" + esc(STORAGE_FULL_MSG) + "。</b> <span class=\"small\">已经保存的结果都还在。</span>"); return; }
       if (ctx.storageProblem) { frame.topMsg("<b>" + esc(ctx.storageProblem) + "</b>", "amber"); return; }
+      const exportError = ctx.exportCenter?.topMessage();
+      if (exportError) { frame.topMsg(exportError, "red"); return; }
       const run = ctx.process ? ctx.process.topMessage() : null;
       if (run) { frame.topMsg(run.html, run.cls); return; }
       frame.topMsg("");
@@ -134,6 +139,9 @@ export function createFrame(ctx) {
     /* ---------- 整体刷新 ---------- */
     renderAll() {
       frame.renderMockBar();
+      const showExport = !!ctx.exportCenter?.available();
+      $("btnExportTop").classList.toggle("hidden", !showExport);
+      $("noticeBar").classList.toggle("hidden", !showExport);
       frame.renderStepper();
       for (let n = 1; n <= 7; n++) frame.renderStep(n);
       frame.renderFoot(); frame.renderTop(); frame.renderDrawer(); frame.renderBrowserNote();
@@ -187,7 +195,8 @@ export function createFrame(ctx) {
   frame.act("nav", ds => frame.go(+ds.n));
   frame.act("lib", () => { if ($("drawer").classList.contains("on")) $("drawer").classList.remove("on"); else { frame.renderDrawer(); $("drawer").classList.add("on"); } });
   frame.act("drawerClose", () => $("drawer").classList.remove("on"));
-  frame.act("exportTop", () => frame.toast("导出还没有做", "warn"));
+  frame.act("exportTop", () => ctx.exportCenter?.open());
+  frame.act("exportOnly", () => ctx.exportCenter?.open());
 
   ["wizard", "modal", "drawer", "reader", "top", "noticeBar", "topMsg", "readerMax"].forEach(id => $(id).addEventListener("click", e => frame.onAct(e)));
   document.addEventListener("change", e => frame.onBind(e));

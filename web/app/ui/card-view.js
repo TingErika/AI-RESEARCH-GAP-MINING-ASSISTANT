@@ -1,4 +1,4 @@
-/* 第 3 屏的卡片、失败、等待和逐页识别状态 HTML（v0.2；动作在 process-screen.js）。
+/* 第 3 屏卡片与识别状态 HTML（v0.3；新增 TB308 的 card list/i 证据导航）。
    文字、按钮名、标识照 05-原型/index.html 第 3 步和 04 的 4.4、TB108、TB109、TB110、P9、P34、P39、P48：
    - 卡片 5 项，每项带原文摘录和页码；「文中未找到」照写、不补写；
    - 每条摘录的核实状态：已核实 / 已核实（识别文字）/ 未核实；
@@ -13,6 +13,7 @@ import { CARD_ITEMS, NOT_FOUND } from "../core/card-parse.js";
 import { VERIFY_EXPLANATION, MIN_VERIFIED } from "../core/verify.js";
 import { PROC, PROC_TEXT, OCR_WAIT_REASON } from "../core/process-util.js";
 import { OCR_PAGE, OCR_PAGE_TEXT, ocrProgress } from "../core/ocr.js";
+import { term } from "./terms.js";
 
 export const AI_TAG = "AI 生成";
 export const AI_TRANSLATE_TAG = "AI 翻译";
@@ -61,7 +62,7 @@ export function itemHtml(item, i, { fileId = "", ocrPages = [] } = {}) {
   else if (item.translationError) h += '<span class="tr err">中文翻译没有成功，只显示原文。</span>';
   const isOcr = item.verifyBy === "ocr" || (ocrPages || []).includes(item.page);
   const page = Number.isInteger(item.page) && item.page > 0 ? item.page : null;
-  h += '<span class="meta">' + vf(item.verified, isOcr) + (page ? " · 第 " + page + " 页" : "") + (page ? ' · <button type="button" class="tiny" data-act="seeQuote" data-id="' + esc(fileId) + '" data-i="' + i + '">查看原文</button>' : "") + "</span></div>";
+  h += '<span class="meta">' + vf(item.verified, isOcr) + (page ? " · 第 " + page + " 页" : "") + (page ? ' · <button type="button" class="tiny" data-act="seeQuote" data-id="' + esc(fileId) + '" data-i="' + i + '" data-list="' + esc(fileId ? "card:" + fileId : "") + '">查看原文</button>' : "") + "</span></div>";
   return h;
 }
 
@@ -113,5 +114,5 @@ export function pendingHtml(it) {
 
 /* 「已核实」「未核实」是什么意思，写在卡片上方（04 的 P9 第⑥条、P26） */
 export function verifyExplanation() {
-  return '<p class="small muted verify-note">「已核实」「未核实」是什么意思：' + esc(VERIFY_EXPLANATION) + "</p>";
+  return '<p class="small muted verify-note">' + term("已核实与未核实") + '。' + esc(VERIFY_EXPLANATION) + "</p>";
 }

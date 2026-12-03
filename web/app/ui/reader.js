@@ -1,4 +1,4 @@
-/* 原文栏（v0.3；04 的 4.9、TB115、TB201、TB205、P27、P9）。
+/* 原文栏（v0.4；04 的 4.9、TB115、TB201、TB205、TB308、P27、P9）。
    点「查看」展开，用 pdf.js 把那一页画出来（文件字节从 IndexedDB 里取）；
    上一页、下一页、放大成整屏、收起。
    给后面步骤用的函数：reader.open({ fileId, page, quote, verified })
@@ -12,7 +12,7 @@ import { escapeHtml as esc } from "../core/util.js";
 import { $ } from "./frame.js";
 
 export function createReader(ctx) {
-  const R = { open: false, fileId: null, page: 1, quote: "", quotePage: 0, verified: false, task: null, forId: null, seq: 0, lastHighlights: 0 };
+  const R = { open: false, fileId: null, page: 1, quote: "", quotePage: 0, verified: false, task: null, forId: null, seq: 0, lastHighlights: 0, list: "", index: null };
 
   function isOpen() { return R.open; }
 
@@ -28,12 +28,13 @@ export function createReader(ctx) {
     });
   }
 
-  async function open({ fileId, page = 1, quote = "", verified = false }) {
+  async function open({ fileId, page = 1, quote = "", verified = false, list = "", index = null }) {
     const wasOpen = R.open;
-    Object.assign(R, { open: true, fileId, page: page || 1, quote: quote || "", quotePage: quote ? (page || 1) : 0, verified: !!verified });
+    Object.assign(R, { open: true, fileId, page: page || 1, quote: quote || "", quotePage: quote ? (page || 1) : 0, verified: !!verified, list, index });
     document.body.classList.add("reader-open");
     $("reader").classList.add("open");
     $("readerStrip").classList.add("hidden");
+    updateEvidenceNav();
     if (!wasOpen) await settleWidth();
     await render();
   }
@@ -62,6 +63,21 @@ export function createReader(ctx) {
     $("pgPrev").disabled = !max || page <= 1;
     $("pgNext").disabled = !max || page >= max;
     $("readerMaxBtn").disabled = !max;
+  }
+  function currentEvidence() { return R.list && ctx.evidenceList ? ctx.evidenceList(R.list) : []; }
+  function updateEvidenceNav() {
+    const list = currentEvidence(), valid = Number.isInteger(R.index) && R.index >= 0 && R.index < list.length;
+    $("evPrev").disabled = !valid || R.index <= 0;
+    $("evNext").disabled = !valid || R.index >= list.length - 1;
+    $("evInfo").textContent = valid ? "证据 " + (R.index + 1) + " / " + list.length : "";
+    $("evidenceNav").classList.toggle("hidden", !list.length);
+  }
+  function goEvidence(delta) {
+    if (!Number.isInteger(R.index)) return;
+    const list = currentEvidence(), next = R.index + delta;
+    if (next < 0 || next >= list.length) return;
+    const q = list[next];
+    return open({ fileId: q.docId, page: q.page, quote: q.quote, verified: q.verified !== false, list: R.list, index: next });
   }
   function msgBox(b, s) { return '<div class="page-msg"><b>' + esc(b) + "</b><br>" + esc(s) + "</div>"; }
 
@@ -209,6 +225,8 @@ export function createReader(ctx) {
   $("pgPrev").addEventListener("click", () => goPage(-1));
   $("pgNext").addEventListener("click", () => goPage(1));
   $("readerMaxBtn").addEventListener("click", renderMax);
+  $("evPrev").addEventListener("click", () => goEvidence(-1));
+  $("evNext").addEventListener("click", () => goEvidence(1));
 
-  return { open, close, isOpen, goPage, get state() { return { fileId: R.fileId, page: R.page, quote: R.quote, quotePage: R.quotePage, verified: R.verified, highlights: R.lastHighlights, lastError: R.lastError || null }; } };
+  return { open, close, isOpen, goPage, goEvidence, get state() { return { fileId: R.fileId, page: R.page, quote: R.quote, quotePage: R.quotePage, verified: R.verified, highlights: R.lastHighlights, lastError: R.lastError || null, evidenceList: R.list, evidenceIndex: R.index, evidenceCount: currentEvidence().length }; } };
 }

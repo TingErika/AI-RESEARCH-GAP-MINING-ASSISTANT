@@ -1,4 +1,4 @@
-/* 上传屏的费用与时间估算纯函数。v0.1（第 5 步，TB202、TB203；P6、P7）。
+/* 上传与重算的费用/时间估算纯函数。v0.2（TB202、TB203、TB307；P6、P7）。
    所有速度都是尚未实测的假定；单价由调用方显式传入，模拟与真实价格不会在这里混用。 */
 
 export const ESTIMATE_ASSUMPTIONS = Object.freeze({
@@ -14,6 +14,8 @@ export const ESTIMATE_ASSUMPTIONS = Object.freeze({
   textSecondsPerDoc: [30, 90],
   groupMinutes: [1, 2],
   topicMinutes: [2, 3],
+  revisionInputPerDoc: [500, 1400],
+  revisionOutputTotal: [600, 1800],
 });
 
 const validPrice = p => !!p && Number.isFinite(p.inputPerMillion) && Number.isFinite(p.outputPerMillion);
@@ -84,6 +86,15 @@ export function estimateWorkflow({ files, counts, textPrices, visionPrices = tex
 
 export function estimateWithoutScans(files, options) {
   return estimateWorkflow({ ...options, files: (files || []).map(f => f.status === "需识别" ? { ...f, checked: false } : f) });
+}
+
+export function estimateRevision({ docs, prices, assumptions = ESTIMATE_ASSUMPTIONS } = {}) {
+  const n = Math.max(0, Number(docs) || 0);
+  if (!validPrice(prices)) return { ok: false, reasons: ["没有取得文字模型的单价"], isEstimate: true };
+  const input = range(n, assumptions.revisionInputPerDoc), output = [...assumptions.revisionOutputTotal];
+  const cost = { low: money([input[0], output[0]], prices), high: money([input[1], output[1]], prices) };
+  const gap = Math.max(2, Math.round(n / 10));
+  return { ok: true, isEstimate: true, cost: { low: round(cost.low), high: round(cost.high) }, minutes: n ? { low: gap + assumptions.topicMinutes[0], high: gap + assumptions.topicMinutes[1] } : { low: 0, high: 0 }, tokens: { input, output } };
 }
 
 export function estimateAdvice(files, options, limit = 20) {

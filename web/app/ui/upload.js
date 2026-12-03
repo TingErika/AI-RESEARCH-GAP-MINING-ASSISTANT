@@ -1,4 +1,4 @@
-/* 第 2 步「上传」这一屏（v0.4；04 的 4.3、TB104 至 TB106、TB202、TB203）。
+/* 第 2 步「上传」这一屏（v0.5；04 的 4.3、TB104 至 TB106、TB202、TB203、TB309）。
    缺口生成以后只能查看；费用和时间按当前勾选文献的实际页数估到候选选题，缺页数或单价时如实说明。 */
 
 import { escapeHtml as esc, formatSize } from "../core/util.js";
@@ -8,6 +8,7 @@ import { READONLY_MSG } from "./state.js";
 import { estimateWorkflow, estimateWithoutScans, estimateAdvice, ESTIMATE_ASSUMPTIONS } from "../core/estimate.js";
 import { MOCK_PRICES } from "../core/pricing.js";
 import { defaultTextModel, visionModelOf, priceTableFor, isPeakTime, PRICE_NOTE } from "../core/vendors.js";
+import { term as glossaryTerm } from "./terms.js";
 
 const TERMS = {
   "需识别": "这篇文献读不出文字（每一页是图片，或者读出来是乱码），要先识别成文字才能分析。",
@@ -62,7 +63,7 @@ export function renderUpload(ctx) {
   const checking = ctx.checkingCount();
   const estimate = uploadEstimate(ctx);
   const cnt = fn => chk.filter(fn).length;
-  let h = '<h1>2 上传</h1><p class="lead">把要分析的 PDF 交进来，看清每个文件的情况和大概的花费，再决定分析哪些。读不出文字的文献会标为' + term("需识别") + "。</p>";
+  let h = '<h1>2 上传</h1><p class="lead">把要分析的 PDF 交进来，支持' + glossaryTerm("扫描版 PDF") + '。看清每个文件的情况和大概的花费，再决定分析哪些。读不出文字的文献会标为' + term("需识别") + "。</p>";
   h += locked
     ? '<div class="drop locked" id="drop"><b>只能查看清单</b><br><span class="small">' + esc(UPLOAD_LOCKED) + "</span></div>"
     : '<div class="drop" id="drop">把 PDF 拖到这里，或者 <button type="button" data-act="pick">选择 PDF 文件</button><br><span class="small">一次 20 至 60 个；非 PDF 会被拒绝；单个文件不超过 50 MB。文件只在你自己的电脑上检查，不发给任何服务器。</span></div><input type="file" id="fileIn" class="hidden" multiple accept=".pdf,application/pdf">';

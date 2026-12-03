@@ -449,6 +449,39 @@ test("v0.2 开始处理就存盘、每篇做完也存盘：处理到一半直接
   assert.equal(p2.run.status, RUN_STATUS.FINISHED);
 });
 
+test("存储不足后清空并重来：新会话重新保存完整处理状态，刷新恢复不再从清单重新排队", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2)];
+  const idb = createFakeIdb({ keys: { docs: "id", state: "k" } });
+  const store = createStore({ idb, ls: createFakeLocalStorage() });
+  const raw = storeAdapter(store);
+  let full = false;
+  const adapter = Object.fromEntries(Object.entries(raw).map(([key, fn]) => [key, async (...args) => {
+    if (full && key.startsWith("save")) throw Object.assign(new Error("模拟存储不足"), { code: "STORAGE_FULL" });
+    return fn(...args);
+  }]));
+  const first = setup({ docs, store: adapter, concurrency: 1 });
+  first.p.enqueue(docs.map(entry)); first.p.start();
+  await first.clock.runAll(); await first.p.whenIdle();
+  full = true;
+  first.p.enqueue([entry(mkDoc("full", 2))]);
+  await flush();
+  assert.equal(first.p.progress().status, RUN_STATUS.FINISHED);
+  first.p.reset();
+  await store.clearOnClose();
+  full = false;
+  const nextDocs = ["c", "d", "e", "f"].map(id => mkDoc(id, 2));
+  Object.assign(first.db, Object.fromEntries(nextDocs.map(d => [d.id, d])));
+  first.p.enqueue(nextDocs.map(entry)); first.p.start();
+  await first.clock.runAll(); await first.p.whenIdle(); await flush();
+  const saved = await raw.loadRun();
+  assert.equal(saved?.status, RUN_STATUS.FINISHED, "新一轮不能只留在内存");
+  assert.ok(nextDocs.every(d => saved?.items?.[d.id]?.proc === PROC.DONE));
+  const restored = setup({ docs: nextDocs, store: adapter, concurrency: 1 });
+  const r = await restored.p.load();
+  assert.equal(r.restored, true);
+  assert.ok(nextDocs.every(d => restored.p.item(d.id)?.proc === PROC.DONE));
+});
+
 test("pipeline 的参数检查；事件可以订阅；whenIdle 在发出去的请求都返回后结束", async () => {
   assert.throws(() => createPipeline({ getDoc: async () => null }), /model\.chat/);
   assert.throws(() => createPipeline({ model: { chat() {} } }), /getDoc/);
