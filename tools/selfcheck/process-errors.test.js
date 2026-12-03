@@ -1,4 +1,4 @@
-/* 自测：process.js 第二部分（自动重新请求、限流降并发、证据太少、翻译、长文献分段、各种失败；04 的 TB108、TB109、TB110、TB118、TB120、P8、P10、P38、P39、P48、ER12、ER13、ER47、ER48） */
+/* 自测：process.js 第二部分（自动重新请求、限流降并发、证据太少、翻译、长文献分段、各种失败、W07 的缺陷；04 的 TB108、TB109、TB110、TB118、TB120、P8、P10、P38、P39、P48、ER12、ER13、ER47、ER48） */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPipeline, storeAdapter, PROC, RUN_STATUS, RATE_LIMIT_BANNER, NETWORK_BANNER, REMINDER, OCR_WAIT_REASON } from "../../web/app/core/process.js";
@@ -219,6 +219,21 @@ test("分段汇总的结果不合格（ER47）：按 ER13 的办法重新请求�
   assert.equal(summaryCalls.length, 4, "汇总那一次重新请求了 3 次");
   assert.equal(types(p, "runner:retry").filter(e => e.taskId.includes(":summary:")).length, 3);
   assert.equal(p.canSkip("L"), false, "还没重试过");
+});
+
+test("W07 的缺陷（ER47）：分段汇总照抄的是输入里截短到 200 字的英文摘录，算一致、卡片用完整原文、摘录核实得到；不再重新请求", async () => {
+  /* 12 页英文，每段摘录超过 200 个字符（英文一句就超过），汇总输入截到 200 字，模拟接口照抄截短的那一段 */
+  const doc = mkDoc("L", 12);
+  doc.pages = doc.pages.map((pg, i) => ({ page: pg.page, text: en(i + 1) + en(i + 1) + en(i + 1) + en(i + 1) }));
+  const { p, clock, model } = setup({ docs: [doc], scenario: SCENARIOS.SUMMARY_TRUNCATED, limits: { segmentChars: 500, summaryChars: 2000 } });
+  p.enqueue([entry(doc)]); p.start();
+  await finishAll(p, clock);
+  const it = p.item("L");
+  assert.equal(it.proc, PROC.DONE, it.fail ? it.fail.message : "");
+  assert.equal(types(p, "runner:retry").filter(e => e.taskId.includes(":summary:")).length, 0, "汇总没有重新请求");
+  const c = p.card("L");
+  assert.ok(c.items.some(x => !x.notFound && x.quote.length > 200), "卡片上用的是完整的原文");
+  assert.ok(c.items.every(x => x.notFound || x.verified), "每条摘录都在原文里核实到");
 });
 
 test("Key 无效、余额不足（ER08、ER09）：不重新请求，一次就按失败处理，说明和处理办法各不相同；第一篇失败就整批自动停下（v0.2）", async () => {
@@ -459,4 +474,19 @@ test("v0.2 出口（4.4）：都处理完，或只剩重试后仍失败的篇目
   p3.resume();
   await finishAll(p3, clock);
   assert.equal(model3.calls.length, 4, "继续以后 4 篇都发了");
+});
+
+test("清空并重来以后能重新开始：上一轮处理中被重置，新一轮不能卡在全部等待", async () => {
+  const docs = [mkDoc("a", 2), mkDoc("b", 2)];
+  const { p, model, clock } = setup({ docs });
+  p.enqueue(docs.map(entry)); p.start();
+  p.stop();
+  p.reset();
+  p.enqueue(docs.map(entry)); p.start();
+  await flush();
+  assert.equal(model.calls.length, 2, "新一轮的两篇都真正发给模拟接口");
+  await finishAll(p, clock);
+  assert.equal(p.progress().status, RUN_STATUS.FINISHED);
+  assert.equal(p.progress().done, 2);
+  assert.ok(docs.every(d => p.item(d.id).proc === PROC.DONE));
 });

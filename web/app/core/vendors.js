@@ -1,4 +1,4 @@
-/* 厂商配置（v0.1，第 2 步「接真厂商」）：DeepSeek 官方接口的名称、地址、模型、单价表、时段规则都写在这一处，别的模块都从这里取。
+/* 厂商配置（v0.1，第 2 步「接真厂商」）：DeepSeek 官方接口的名称、地址、模型、单价表、时段规则都写在这一处，别的模块都从这里取。 v0.2（第 4 步，2026-12-02）：加 DeepSeek 三个页面的地址（注册、充值、API Key），归类、缺口、选题的请求也关思考、要 JSON。
    事实来源：主会话 2026-12-02 从 DeepSeek 官网文档取得的（https://api-docs.deepseek.com/zh-cn/quick_start/pricing 、
    /zh-cn/guides/thinking_mode 、/zh-cn/guides/json_mode 、/zh-cn/guides/vision 、/zh-cn/api/list-models），开发角色又看了一遍后两份。
    火山方舟、阿里百炼只写名称，标明「还没有验证，暂不可选」（主会话 2026-12-02 的安排：验证过再放开）。腾讯云不接（它的接口不允许网页直接调用）。
@@ -50,6 +50,8 @@ export const DEEPSEEK = Object.freeze({
   chatPath: "/chat/completions",
   modelsPath: "/models",
   platformUrl: "https://platform.deepseek.com",                 /* 开放平台：注册、充值、新建 API Key 都在这里 */
+  /* 三个页面各自的地址（v0.2，第 4 步顺手做的）：「还没有 Key？」的三步说明各用一个，主会话 2026-12-02 核对过都能打开 */
+  pages: Object.freeze({ signup: "https://platform.deepseek.com/sign_up", topUp: "https://platform.deepseek.com/top_up", apiKeys: "https://platform.deepseek.com/api_keys" }),
   pricingUrl: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
   selectable: true,
   status: "已验证：网页可以直接调用（主会话 2026-12-02 实测）",
@@ -61,9 +63,9 @@ export const DEEPSEEK = Object.freeze({
   priceNote: PRICE_NOTE,
   peak: PEAK_RULE,
   /* 默认关掉思考模式的请求（省时间和费用，主会话 2026-12-02 定的）：整理卡片、汇总、翻译；测试连接也关 */
-  thinkingOffPhases: Object.freeze(["card", "summary", "translate", "test"]),
+  thinkingOffPhases: Object.freeze(["card", "summary", "translate", "test", "group", "merge", "gap", "topic"]),
   /* 要模型返回 JSON 的请求（DeepSeek 的 JSON 输出：response_format = json_object，提示里要有 json 字样和格式样例） */
-  jsonPhases: Object.freeze(["card", "summary", "translate"]),
+  jsonPhases: Object.freeze(["card", "summary", "translate", "group", "merge", "gap", "topic"]),
 });
 
 export const VENDORS = Object.freeze({

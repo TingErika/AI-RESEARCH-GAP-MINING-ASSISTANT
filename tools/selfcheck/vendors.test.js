@@ -104,13 +104,15 @@ test("拼法：整理卡片的请求带 thinking disabled 和 response_format js
   assert.equal("meta" in b, false, "meta 不发给厂商");
 });
 
-test("拼法：汇总、翻译也关思考、要 JSON；没列出的 phase 不传 thinking（用厂商默认）；request.thinking / json 优先", () => {
+test("拼法：汇总、翻译、归类、缺口、选题也关思考、要 JSON；没列出的 phase 不传 thinking（用厂商默认）；request.thinking / json 优先", () => {
   const mk = phase => JSON.parse(buildVendorRequest("deepseek", cfg, { messages: [], meta: { phase } }).body);
   assert.deepEqual(mk("summary").thinking, { type: "disabled" });
   assert.deepEqual(mk("summary").response_format, { type: "json_object" });
   assert.deepEqual(mk("translate").thinking, { type: "disabled" });
-  assert.equal("thinking" in mk("gap"), false);
-  assert.equal("response_format" in mk("gap"), false);
+  /* v0.2：归类、缺口、选题（group、merge、gap、topic）也关思考、要 JSON；没列出的（如 draft）不传 */
+  ["group", "merge", "gap", "topic"].forEach(ph => { assert.deepEqual(mk(ph).thinking, { type: "disabled" }, ph); assert.deepEqual(mk(ph).response_format, { type: "json_object" }, ph); });
+  assert.equal("thinking" in mk("draft"), false);
+  assert.equal("response_format" in mk("draft"), false);
   const on = JSON.parse(buildVendorRequest("deepseek", cfg, { messages: [], meta: { phase: "card" }, thinking: true, json: false }).body);
   assert.deepEqual(on.thinking, { type: "enabled" });
   assert.equal("response_format" in on, false);

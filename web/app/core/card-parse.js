@@ -1,7 +1,8 @@
-/* 解析模型返回的内容，并按 04 的 P10 判定合格不合格。纯函数。
+/* 解析模型返回的内容，并按 04 的 P10 判定合格不合格。纯函数。 v0.2。
    不合格的情况（P10）：缺了必填的项；页码超出这篇文献的页数；引用了本次清单里没有的文献；引用了不存在的摘录编号（汇总时）；
    格式读不出来；该用简体中文的地方不是简体中文（概括）；模型拒答，或者返回空的内容。
    不合格的这一次结果不采用，由调用方自动重新请求（调度器）。 */
+/* v0.2（2026-12-02，W07 的缺陷）：汇总时核对摘录改成规范化后和输入一致即可（全文或截短的），用输入的原文和页码（matchInputQuote）。 */
 
 import { normalizeText } from "./normalize.js";
 
@@ -87,11 +88,24 @@ function normalizeItem(raw, nameFallback) {
   return { item: typeof raw.item === "string" && raw.item.trim() ? raw.item.trim() : nameFallback, text, quote, page: page == null ? null : page, notFound, ref: ref || null };
 }
 
+/* 汇总时核对一条摘录：fromQuotes 里每条 { quote, page, sent? }，quote 是输入的原文，sent 是汇总输入里截短后的文字（没写就只比原文）。
+   规范化（normalize.js，和摘录核实同一套）以后和其中一条一致，就返回那一条；都不一致返回 null */
+export function matchInputQuote(quote, fromQuotes) {
+  const q = normalizeText(quote);
+  if (!q) return null;
+  for (const f of fromQuotes || []) {
+    if (!f) continue;
+    if (normalizeText(f.quote) === q || (f.sent != null && normalizeText(f.sent) === q)) return f;
+  }
+  return null;
+}
+
 /* parseCard(content, { pageCount, allowedRefs, fromQuotes })
    返回 { ok: true, card } 或 { ok: false, kind, reason }。card = { items: [5 项，按 CARD_ITEMS 的顺序], notFoundCount }
    pageCount：这篇的页数（null 表示不知道，不查页码范围）
    allowedRefs：本次清单里的文献名和编号（null 表示不查）
-   fromQuotes：汇总时输入的摘录 [{ quote, page }]，输出的每一条非「文中未找到」项都必须和其中一条逐字一致（规范化后）且页码相同 */
+   fromQuotes：汇总时输入的摘录 [{ quote, page, sent? }]，输出的每一条非「文中未找到」项规范化后必须和其中一条一致；
+               一致的用输入的那一条原文和页码（v0.2，W07 的缺陷） */
 export function parseCard(content, { pageCount = null, allowedRefs = null, fromQuotes = null } = {}) {
   const fail = (kind, detail) => ({ ok: false, kind, reason: INVALID[kind] + (detail ? "：" + detail : "") });
   const s = String(content ?? "").trim();
@@ -118,8 +132,12 @@ export function parseCard(content, { pageCount = null, allowedRefs = null, fromQ
     if (!isSimplifiedChinese(it.text)) return fail("LANGUAGE", CARD_ITEMS[i]);
     if (allowedRefs && it.ref && !allowedRefs.includes(it.ref)) return fail("REF", it.ref);
     if (fromQuotes) {
-      const q = normalizeText(it.quote);
-      if (!fromQuotes.some(f => f.page === it.page && normalizeText(f.quote) === q)) return fail("QUOTE", CARD_ITEMS[i]);
+      /* v0.2（W07 的缺陷，ER47）：规范化以后和某一条输入摘录一致（全文，或者汇总输入里截短的那一种）就算一致，
+         用输入的那一条原文和它的页码；只有对不上任何一条（改写、编造、换了文献）才不合格 */
+      const hit = matchInputQuote(it.quote, fromQuotes);
+      if (!hit) return fail("QUOTE", CARD_ITEMS[i]);
+      it.quote = hit.quote;
+      it.page = hit.page;
     }
     delete it.ref;
   }

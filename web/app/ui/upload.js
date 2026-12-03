@@ -1,4 +1,5 @@
 /* 第 2 步「上传」这一屏（04 的 4.3、TB104、TB105、TB106，TB118 里「带密码」「文件损坏」两种说明）。
+   v0.3（第 4 步，2026-12-02）：缺口生成以后这一屏只能查看清单，不能再追加文件或改勾选（P32 ②、AC78）。
    预计费用和预计用时要等厂商和单价表定了才能估（第 5 步 TB203），这一段只显示「暂时估不出来」，不编数字。 */
 
 import { escapeHtml as esc, formatSize } from "../core/util.js";
@@ -16,15 +17,21 @@ function term(name) {
 /* 有全文、能打开的（读取状态是「能读出文字」或「需识别」），04 的 P31 */
 function usable(f) { return f.checked && !f.checking && (f.status === READ_STATUS.TEXT || f.status === READ_STATUS.NEED_OCR); }
 
+/* P32 ②、AC78：缺口生成以后，这一屏只能查看清单，不能再追加文件或改勾选；要增减纳入的文献，回步骤 4 剔除，或者把剔除的恢复 */
+export const UPLOAD_LOCKED = "缺口已经生成，这里只能查看清单，不能再追加文件或改勾选。要增减纳入的文献，回「确认」剔除，或者把剔除的恢复。";
+
 export function renderUpload(ctx) {
   const { S } = ctx;
   const files = S.files;
+  const locked = !!(ctx.analysis && ctx.analysis.gapsGenerated && ctx.analysis.gapsGenerated());
   const chk = files.filter(f => f.checked);
   const usableList = chk.filter(usable);
   const checking = ctx.checkingCount();
   const cnt = fn => chk.filter(fn).length;
   let h = '<h1>2 上传</h1><p class="lead">把要分析的 PDF 交进来，看清每个文件的情况和大概的花费，再决定分析哪些。读不出文字的文献会标为' + term("需识别") + "。</p>";
-  h += '<div class="drop" id="drop">把 PDF 拖到这里，或者 <button type="button" data-act="pick">选择 PDF 文件</button><br><span class="small">一次 20 至 60 个；非 PDF 会被拒绝；单个文件不超过 50 MB。文件只在你自己的电脑上检查，不发给任何服务器。</span></div><input type="file" id="fileIn" class="hidden" multiple accept=".pdf,application/pdf">';
+  h += locked
+    ? '<div class="drop locked" id="drop"><b>只能查看清单</b><br><span class="small">' + esc(UPLOAD_LOCKED) + "</span></div>"
+    : '<div class="drop" id="drop">把 PDF 拖到这里，或者 <button type="button" data-act="pick">选择 PDF 文件</button><br><span class="small">一次 20 至 60 个；非 PDF 会被拒绝；单个文件不超过 50 MB。文件只在你自己的电脑上检查，不发给任何服务器。</span></div><input type="file" id="fileIn" class="hidden" multiple accept=".pdf,application/pdf">';
   if (!files.length) h += '<p class="muted">清单是空的。</p>';
   else {
     const nBad = cnt(f => f.status === READ_STATUS.LOCKED || f.status === READ_STATUS.BROKEN);
@@ -35,7 +42,7 @@ export function renderUpload(ctx) {
       const bad = f.status === READ_STATUS.LOCKED || f.status === READ_STATUS.BROKEN;
       const canSee = f.status === READ_STATUS.TEXT || f.status === READ_STATUS.NEED_OCR;
       /* 文件名显示不下时截断，鼠标放上去看全名（04 的 P4 第⑦条） */
-      return '<tr' + (f.checked ? "" : ' class="excluded"') + ' data-file="' + esc(f.id) + '"><td class="center"><input type="checkbox" data-bind="chk" data-id="' + esc(f.id) + '"' + (f.checked ? " checked" : "") + ' aria-label="分析这篇"></td>' +
+      return '<tr' + (f.checked ? "" : ' class="excluded"') + ' data-file="' + esc(f.id) + '"><td class="center"><input type="checkbox" data-bind="chk" data-id="' + esc(f.id) + '"' + (f.checked ? " checked" : "") + (locked ? " disabled" : "") + ' aria-label="分析这篇"></td>' +
         '<td class="nm-cell" title="' + esc(f.name) + '">' + esc(f.name) + "</td>" + '<td class="num">' + formatSize(f.size) + '</td><td class="num">' + (f.checking ? '<span class="muted">—</span>' : (f.pageCount || "—")) + "</td>" +
         '<td class="reason">' + stCell(f) + (canSee ? ' <button type="button" class="tiny" data-act="see" data-id="' + esc(f.id) + '">查看原文</button>' : "") +
         (bad && !f.checking ? ' <button type="button" class="tiny" data-act="retryOpen" data-id="' + esc(f.id) + '">重试</button>' : "") + "</td></tr>";
@@ -58,14 +65,15 @@ export function renderUpload(ctx) {
     else if (stopped) { hint = "处理停着。点了就从没做完的那一篇接着做；也可以回「处理」点「继续处理」"; ok = true; }
     else if (usableList.length < 5) { hint = "文献很少，很可能找不到有 2 篇支撑的缺口，可以继续"; ok = true; }
     else { hint = "点了就开始处理勾选的文献。"; ok = true; }
-    h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div></div>";
+    if (locked) h += '<div class="box gray" id="uploadLocked"><span class="small">' + esc(UPLOAD_LOCKED) + "</span></div>";
+    else h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div></div>";
   }
   return h;
 }
 
 export function initUpload(ctx) {
   const { frame, S } = ctx;
-  frame.act("pick", () => $("fileIn").click());
+  frame.act("pick", () => { if (ctx.analysis && ctx.analysis.gapsGenerated && ctx.analysis.gapsGenerated()) { frame.toast(UPLOAD_LOCKED, "warn"); return; } $("fileIn").click(); });
   frame.act("retryOpen", ds => {
     const f = ctx.fileById(ds.id);
     if (!f) return;
@@ -88,6 +96,7 @@ export function initUpload(ctx) {
   /* 选择文件、拖放 */
   $("wizard").addEventListener("change", e => {
     if (e.target.id !== "fileIn") return;
+    if (ctx.analysis && ctx.analysis.gapsGenerated && ctx.analysis.gapsGenerated()) { e.target.value = ""; frame.toast(UPLOAD_LOCKED, "warn"); return; }
     const fl = Array.from(e.target.files || []).map(f => ({ name: f.name, size: f.size, file: f }));
     e.target.value = "";
     if (fl.length) ctx.intake.addFiles(fl);
@@ -96,6 +105,7 @@ export function initUpload(ctx) {
     const d = e.target.closest && e.target.closest("#drop");
     if (!d) return;
     e.preventDefault();
+    if (ctx.analysis && ctx.analysis.gapsGenerated && ctx.analysis.gapsGenerated()) { if (ev === "drop") frame.toast(UPLOAD_LOCKED, "warn"); return; }
     if (ev === "dragover") { d.classList.add("over"); return; }
     d.classList.remove("over");
     let fl = [];

@@ -1,4 +1,4 @@
-/* 逐篇处理的流程（04 的 TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P8、P10、P32、P34、P37、P38、P39、P48）。
+/* 逐篇处理的流程（04 的 TB107、TB108、TB109、TB110、TB118、TB120；P2、P3、P8、P10、P32、P34、P37、P38、P39、P48）。 v0.6。
    这一段只有核心逻辑，没有界面：页面第二段按这里的接口画第 3 屏。
 
    createPipeline({ model, getDoc, clock?, concurrency?, prices?, store?, ocr? }) 返回 p：
@@ -28,10 +28,12 @@
         已核实不到 3 条自动重新请求一次，仍不到就标「能用的证据太少」（P39）→ 英文摘录翻译（P48）→ 存卡片 → 已完成。
    时间走 clock（测试注入假时钟），不真等；model 是模拟接口，不发真实网络请求。
    时间戳（startedAt 等）用墙钟 now()，显示和存储用；一篇花了多少时间（busyMs）和预计剩余时间用 clock，测试时假时钟能拨。 */
+/* v0.5（2026-12-02，W07 的缺陷）：汇总核对时把截短的摘录（quoteForSummary）一起交给 parseCard，照抄截短文字的算一致、卡片用完整原文。
+   v0.6（2026-12-03）：清空并重来时换成新的调度器，隔离上一轮的事件和尚未派发的请求，避免新一轮全部等待。 */
 
 import { createRunner, createRealClock } from "./runner.js";
-import { buildCardRequest, buildSummaryRequest, buildTranslateRequest, segmentPages, textPages, chunkCards, CARD_LIMITS } from "./card-prompt.js";
-import { parseCard, parseTranslations, isEnglishQuote } from "./card-parse.js";
+import { buildCardRequest, buildSummaryRequest, buildTranslateRequest, segmentPages, textPages, chunkCards, quoteForSummary, CARD_LIMITS } from "./card-prompt.js";
+import { parseCard, parseTranslations, isEnglishQuote, matchInputQuote } from "./card-parse.js";
 import { verifyCard, countVerified, MIN_VERIFIED, TOO_FEW_EVIDENCE } from "./verify.js";
 import { failureInfo, failureFromError, FAIL_KINDS } from "./failures.js";
 import { emptyUsage, addUsage, usageWithCost, MOCK_PRICES, isPriceTable } from "./pricing.js";
@@ -73,10 +75,11 @@ export function createPipeline(options = {}) {
   const priceTable = () => { const p = priceNow(); return isPriceTable(p) ? p : prices; };
   const store = options.store || null;
 
-  const runner = createRunner({
+  const runnerOptions = {
     concurrency: options.concurrency, clock,
     retryDelaysMs: options.retryDelaysMs, maxRetries: options.maxRetries, timeoutMs: options.timeoutMs,
-  });
+  };
+  let runner = createRunner(runnerOptions);
 
   const freshRun = () => ({
     version: 1, status: RUN_STATUS.IDLE, order: [], items: {}, startedAt: null, finishedAt: null, stoppedAt: null,
@@ -100,16 +103,20 @@ export function createPipeline(options = {}) {
     for (const fn of listeners) { try { fn(e); } catch { /* 监听器的错误不影响处理 */ } }
   }
   function setBanner(text) { if (banner === text) return; banner = text; emit("banner", { banner }); }
-  runner.on(e => {
-    const id = docIdOf(e.id);
-    if (e.type === "attempt") { const it = run.items[id]; if (it) it.requestAttempts = (it.requestAttempts || 0) + 1; }
-    if (e.type === "retry") {
-      (usage.perDoc[id] ||= emptyUsage()).retries++;
-      if (e.kind === "rate_limit") setBanner(RATE_LIMIT_BANNER);
-    }
-    if (e.type === "task-done") setBanner("");
-    emit("runner:" + e.type, { docId: id, taskId: e.id, ...e });
-  });
+  function listenRunner(r) {
+    r.on(e => {
+      if (r !== runner) return;
+      const id = docIdOf(e.id);
+      if (e.type === "attempt") { const it = run.items[id]; if (it) it.requestAttempts = (it.requestAttempts || 0) + 1; }
+      if (e.type === "retry") {
+        (usage.perDoc[id] ||= emptyUsage()).retries++;
+        if (e.kind === "rate_limit") setBanner(RATE_LIMIT_BANNER);
+      }
+      if (e.type === "task-done") setBanner("");
+      emit("runner:" + e.type, { docId: id, taskId: e.id, ...e });
+    });
+  }
+  listenRunner(runner);
 
   /* ---------- 记账：每次请求的用量从模型返回的内容里取 ---------- */
   const metered = {
@@ -143,6 +150,7 @@ export function createPipeline(options = {}) {
   /* ---------- 一次请求（交给 runner：超时、报错、限流、不合格自动重新请求，P38、P10） ---------- */
   /* 返回解析好的结果；失败抛 TaskError（kind：timeout、error、rate_limit、invalid、bad_key、no_balance） */
   async function requestTask(it, phase, exec, validate, extract) {
+    if (dropped(it)) throw Object.assign(new Error("这篇文献已不在本次处理中"), { retryable: false });
     const taskId = it.id + ":" + phase + ":" + (++it.reqSeq);
     const r = await runner.add({ id: taskId, kind: phase === "draft" ? "draft" : "card", run: exec, validate });
     if (!r.ok) { if (r.error && typeof r.error === "object") r.error.phase = phase; throw r.error; }
@@ -175,7 +183,8 @@ export function createPipeline(options = {}) {
       if (guard >= 10) throw Object.assign(new Error("汇总层数太多"), { kind: "invalid", reason: "汇总层数太多" });
       const next = [];
       for (const g of chunkCards(level, limits.summaryChars)) {
-        const fromQuotes = g.flatMap(c => c.items.filter(x => !x.notFound).map(x => ({ quote: x.quote, page: x.page })));
+        /* sent 是汇总输入里截短以后的文字：模型照抄的是它，核对时也算一致，但卡片上用输入的那一条原文（v0.5，W07 的缺陷） */
+        const fromQuotes = g.flatMap(c => c.items.filter(x => !x.notFound).map(x => ({ quote: x.quote, page: x.page, sent: quoteForSummary(x.quote) })));
         const p = await chatTask(it, "summary", () => buildSummaryRequest(doc, g, { allowedRefs: refs }), c => parseCard(c, { pageCount: doc.pageCount, allowedRefs: refs, fromQuotes }));
         next.push(p.card);
       }
@@ -269,8 +278,10 @@ export function createPipeline(options = {}) {
           it.translationError = toFailure(e, it, "translate").message;
           english.forEach(x => { x.translation = null; x.translationAI = false; x.translationError = true; });
         }
+        if (dropped(it)) return;
         await persistCard(it.id, card);
       }
+      if (dropped(it)) return;
       it.proc = PROC.DONE;
       it.fail = null;
       finishBusy();
@@ -296,7 +307,10 @@ export function createPipeline(options = {}) {
       if (!it) break;
       active++;
       it.interrupted = false;
-      processItem(it).catch(e => failItem(it, failureFromError(e, { attempts: it.attempts }))).finally(() => { active--; emit("settled", { docId: it.id }); persistRun(); settle(); schedule(); });
+      processItem(it).catch(e => failItem(it, failureFromError(e, { attempts: it.attempts }))).finally(() => {
+        if (dropped(it)) return;
+        active--; emit("settled", { docId: it.id }); persistRun(); settle(); schedule();
+      });
     }
     settle();
   }
@@ -476,6 +490,9 @@ export function createPipeline(options = {}) {
     /* 测试条「清空并重来」用：清掉内存里的处理状态、卡片、用量（存下来的由页面的 clearOnClose 一起清） */
     reset() {
       if (run.status === RUN_STATUS.RUNNING) p.stop();
+      runner = createRunner(runnerOptions);
+      listenRunner(runner);
+      active = 0;
       run = freshRun();
       for (const k of Object.keys(cards)) delete cards[k];
       usage = { total: emptyUsage(), perDoc: {} };

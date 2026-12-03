@@ -1,9 +1,10 @@
-/* 要点卡片发给模型的请求内容，以及长文献的分段（04 的 TB108、P8、P9 第①条、P48 第⑤条）。
+/* 要点卡片发给模型的请求内容，以及长文献的分段（04 的 TB108、P8、P9 第①条、P48 第⑤条）。 v0.2。
    纯函数，不依赖模型和浏览器。
 
    一篇文献 → 按页分段（每段是连续的整页，总字数不超过 CARD_LIMITS.segmentChars）→ 每段一个请求（buildCardRequest）；
    只有一段的直接出卡片；多段的每段各抽 5 项，再逐级汇总（buildSummaryRequest），汇总时每一项只能从各段已给出的摘录里挑。
    发给模型的文字每一页前面加固定的页码标记「【第 N 页】」（N 是 PDF 从 1 数起的页码），要求模型只引用标记之后的文字。 */
+/* v0.2（2026-12-02，W07 的缺陷）：汇总的规则写明原样照抄原文、英文照抄英文不用译文；quoteForSummary 是汇总输入里截短的摘录，核对时要用。 */
 
 import { CARD_ITEMS } from "./card-parse.js";
 
@@ -83,7 +84,8 @@ export const CARD_SYSTEM = [
 
 export const SUMMARY_SYSTEM = [
   "下面是同一篇文献分段整理出的要点（JSON）。请汇总成一张卡片的 5 项：" + CARD_ITEMS.join("、") + "。",
-  "汇总规则：每一项的 quote 只能从输入各段已经给出的原文摘录里挑一条（逐字照抄），page 照抄那一条的页码；不能新写摘录，不能改写，不能把两条拼成一条。",
+  "汇总规则：每一项的 quote 只能从输入各段已经给出的原文摘录里挑一条，原样照抄：一个字、一个空格、一个标点都不要改动，开头和结尾也不要增减；",
+  "英文文献的摘录照抄英文原文，不要翻译成中文，不要用译文代替；page 照抄那一条的页码。不能新写摘录，不能改写，不能把两条拼成一条。",
   "输入里某一项全是「文中未找到」的，输出也写「文中未找到」、page 为 null。text 用简体中文概括。",
   "只返回一个 JSON 对象，格式和输入的每个元素一样：{\"items\":[{\"item\":\"…\",\"text\":\"…\",\"quote\":\"…\",\"page\":3}, …共 5 项]}",
 ].join("\n");
@@ -110,9 +112,13 @@ export function buildWholeCardRequest(doc, pages, opts) {
   return buildCardRequest(doc, { pages }, opts);
 }
 
+/* 汇总输入里的一条摘录：截到 maxQuoteChars 以内（只影响汇总输入，不改卡片）。
+   v0.2（W07 的缺陷）：模型看到的是截短以后的文字，照抄回来的也是截短的；核对时要把这一种也算成一致 */
+export const quoteForSummary = quote => String(quote ?? "").slice(0, CARD_LIMITS.maxQuoteChars);
+
 /* 汇总请求：cards 是下一级的卡片数组（每张 5 项）。输入只放 item/text/quote/page，摘录截到 maxQuoteChars 以内 */
 export function buildSummaryRequest(doc, cards, { allowedRefs } = {}) {
-  const input = cards.map(c => ({ items: (c.items || []).map(it => ({ item: it.item, text: it.text, quote: it.notFound || !it.quote ? "文中未找到" : it.quote.slice(0, CARD_LIMITS.maxQuoteChars), page: it.notFound ? null : it.page })) }));
+  const input = cards.map(buildSummaryInput);
   const user = "文献：" + doc.name + "。下面是各段的要点（JSON）：\n" + JSON.stringify(input);
   return { messages: [{ role: "system", content: SUMMARY_SYSTEM }, { role: "user", content: user }], meta: meta(doc, "summary", { level: cards.length, allowedRefs }) };
 }
@@ -139,7 +145,7 @@ export function chunkCards(cards, maxChars = CARD_LIMITS.summaryChars) {
 }
 
 function buildSummaryInput(c) {
-  return { items: (c.items || []).map(it => ({ item: it.item, text: it.text, quote: it.notFound || !it.quote ? "文中未找到" : it.quote.slice(0, CARD_LIMITS.maxQuoteChars), page: it.notFound ? null : it.page })) };
+  return { items: (c.items || []).map(it => ({ item: it.item, text: it.text, quote: it.notFound || !it.quote ? "文中未找到" : quoteForSummary(it.quote), page: it.notFound ? null : it.page })) };
 }
 
 /* 请求的字数（估 token、记账和测试用）：所有消息的 content 加起来 */

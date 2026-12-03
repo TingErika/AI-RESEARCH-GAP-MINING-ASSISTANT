@@ -5,6 +5,9 @@
    限流和网络断开时顶部的说明、自动降并发，每种模拟场景至少触发一次。
    K 段（v0.5，第 2 步「接真厂商」，2026-12-02）普通模式：DeepSeek 可选并默认选中、文字模型可以选、单价表和时段表、「还没有 Key？」的
    DeepSeek 链接和预计花费、没有 Key 时「测试连接」不可点；这一段把页面的 fetch 换成假函数，不发真实网络请求。A 段的说明文字跟着改了。
+   N 段（v0.7，第 4 步「归类、缺口、选题」，2026-12-03）测试模式：从第 3 步处理完走到第 6 步出选题——归类确认、每条缺口 2 篇以上支撑、选题数量和 7 项、
+   查看原文（文件、页码和标亮都核对）、改了归类只重算后半段、疑似同一版本的标记、上传屏只能查看、各种出错场景各一次、「AI 生成」标识；
+   生成中和重算中的按钮都取真实中间状态，不用恒真断言；另走一遍低证据提示和不相关文献恢复。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
@@ -205,8 +208,8 @@ export async function run(page, env) {
   check("点带密码那一篇的「重试」：弹出让填密码", await page.eval("document.getElementById('modal').classList.contains('on') && !!document.getElementById('retryPw')"));
   await page.type("#retryPw", "test");
   await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '重试'; }).click()");
-  await page.waitFor("window.fgm.getState().files.find(function(f){ return f.name === 'encrypted.pdf'; }).status === '能读出文字'", 20000);
-  check("给对密码后这一篇能读出文字", true);
+  const passwordOk = await page.waitFor("window.fgm.getState().files.find(function(f){ return f.name === 'encrypted.pdf'; }).status === '能读出文字'", 20000);
+  check("给对密码后这一篇能读出文字", passwordOk);
   await page.click('tr[data-file="' + gar.id + '"] [data-act="retryOpen"]');
   await waitToast(page, "还是打不开");
   check("已损坏的「重试」：还是打不开，提示可以取消勾选或不带它继续", (await toasts(page)).some(t => has(t, "还是打不开") && has(t, "不带它继续")));
@@ -270,7 +273,7 @@ export async function run(page, env) {
   check("「需识别」那一段只写原因，没有编造的钱和时间", has(step2, "9 篇读不出文字，标为「需识别」") && has(step2, "每一页都是图片，或者读出来的文字是乱码") && has(step2, "共 168 页") && !has(step2, "大约要多花") && !has(step2, " 元"));
   check("「开始分析」可以点", !(await page.eval("document.querySelector('[data-act=\"start\"]').disabled")));
   const clips = await page.clips("10-upload-58", 1400);
-  check("长页面截图 " + clips.names.length + " 段（要自己看）", true, "页面高 " + clips.full);
+  check("长页面截图实际生成 " + clips.names.length + " 段（还要逐张看）", clips.full > 0 && clips.names.length === Math.ceil(clips.full / 1400), "页面高 " + clips.full);
 
   /* ================= C. 查看原文 ================= */
   const a1 = byCode(s, "A1");
@@ -498,7 +501,7 @@ export async function run(page, env) {
   check("处理结束：「下一步」可以点，旁边写「勾选的文献都处理完了，可以进入下一步」", s.foot[2] === true && has(s.foot[3], "勾选的文献都处理完了"), s.foot[3]);
   await page.shot("26-step3-finished.png");
   const clips3 = await page.clips("27-step3-cards", 1400);
-  check("第 3 屏长页面截图 " + clips3.names.length + " 段（要自己看）", true, "页面高 " + clips3.full);
+  check("第 3 屏长页面截图实际生成 " + clips3.names.length + " 段（还要逐张看）", clips3.full > 0 && clips3.names.length === Math.ceil(clips3.full / 1400), "页面高 " + clips3.full);
   /* 查看原文：已核实的跳到那一页并标亮 */
   await page.click('#step3 [data-act="seeQuote"]');
   check("点卡片上的「查看原文」：原文栏打开、跳到摘录所在页并标亮，说明「黄色标亮的是这句摘录」", await page.waitFor("document.getElementById('reader').classList.contains('open') && window.fgm.getState().reader.highlights > 0 && !!document.querySelector('#pageView canvas')", 30000) && has(await text(page, "#readerNote"), "黄色标亮的是这句摘录"), JSON.stringify((await st(page)).reader));
@@ -507,8 +510,11 @@ export async function run(page, env) {
   await page.click("#readerClose");
   await page.wait(400);
   await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 3000);
+  await page.waitFor("window.fgm.getState().step === 4 && window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
+  await page.wait(300);
   s = await st(page);
-  check("点「下一步」进第 4 屏「确认」（还是占位，「这一步还没有做」）；「下一步」不可点", s.step === 4 && s.maxStep === 4 && has(await text(page, "#step4"), "这一步还没有做") && s.foot[2] === false && has(s.foot[3], "还差"));
+  /* v0.6（第 4 步）：第 4 屏不再是占位，是「确认」屏（按主题分组的文献）；还没有确认，所以「下一步」不可点 */
+  check("点「下一步」进第 4 屏「确认」（第 4 屏已做出来：按主题分组的文献）；还没确认，「下一步」不可点", s.step === 4 && s.maxStep === 4 && has(await text(page, "#step4"), "按主题分组的文献") && s.foot[2] === false && has(s.foot[3], "还差"), (await text(page, "#step4")).slice(0, 60));
   await clickUntil(page, '#stepper li[data-n="3"]', "window.fgm.getState().step === 3", 2, 3000);
   check("从第 4 屏回到第 3 屏，卡片还在", (await st(page)).step === 3 && (await cardNames(page)).length === 6);
 
@@ -623,7 +629,7 @@ export async function run(page, env) {
   check("还有没重试过的失败篇：「下一步」不可点，旁边写「还差：5 篇失败了，点「重试」，或者「不带它继续」」", s.foot[2] === false && has(s.foot[3], "还差：5 篇失败"), s.foot[3]);
   await page.shot("35-step3-failures.png");
   const clips4 = await page.clips("36-step3-failures", 1400);
-  check("出错篇目的长页面截图 " + clips4.names.length + " 段（要自己看）", true, "页面高 " + clips4.full);
+  check("出错篇目的长页面截图实际生成 " + clips4.names.length + " 段（还要逐张看）", clips4.full > 0 && clips4.names.length === Math.ceil(clips4.full / 1400), "页面高 " + clips4.full);
   /* 重试成功：把 B2 的场景去掉，点「重试」 */
   const reqBeforeRetry = r4.requests;
   await setMock(page, { file: "A2:error,W07:quota" });
@@ -704,11 +710,11 @@ export async function run(page, env) {
   check("这 12 篇：3 篇出卡片（编造摘录的、只 1 条能核实的、限流后正常的），9 篇失败；「下一步」不可点", r6.done === 3 && r6.failed === 9 && (await st(page)).foot[2] === false, "done " + r6.done + " failed " + r6.failed);
   await page.shot("39-step3-scenarios.png");
   const clips6 = await page.clips("40-step3-scenarios", 1400);
-  check("场景批量的长页面截图 " + clips6.names.length + " 段（要自己看）", true, "页面高 " + clips6.full);
+  check("场景批量的长页面截图实际生成 " + clips6.names.length + " 段（还要逐张看）", clips6.full > 0 && clips6.names.length === Math.ceil(clips6.full / 1400), "页面高 " + clips6.full);
 
-  /* ---- 第 4 至 7 屏还是占位；页面文字里没有「开发步」；来回走 ---- */
+  /* ---- 通用占位模板在第 4 至 7 号标题下的文字（实际第 4 至 6 屏已接真界面）；页面文字里没有「开发步」；来回走 ---- */
   const phAll = await page.eval("(async function(){ var m = await import('/app/ui/placeholder.js'); return [4,5,6,7].map(function(n){ return m.renderPlaceholder({ S: { started: true, files: [] } }, n); }); })()");
-  check("第 4 至 7 屏的占位文字：都写「这一步还没有做」，没有「开发步」这类字", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
+  check("通用占位模板在 4 个标题下都写「这一步还没有做」，没有「开发步」这类字（不冒充实际第 4 至 6 屏）", phAll.length === 4 && phAll.every(t => has(t, "这一步还没有做") && !has(t, "开发步")), phAll.map(t => t.replace(/<[^>]+>/g, "").slice(0, 36)).join(" | "));
   const srcScan = devWordsInSources();
   check("frame.js、placeholder.js 去掉注释以后没有「开发步」；「下一步」旁边第 4 至 7 步的 4 条话都以「还差」开头（第 3 步的话由处理流程给）", srcScan.bad.length === 0 && srcScan.hints.length === 4 && srcScan.hints.every(h => /^还差/.test(h)), JSON.stringify(srcScan));
   check("第 5 至 7 步在步骤条上还不能点", await page.eval("document.querySelector('#stepper li[data-n=\"5\"]').classList.contains('done') === false && document.querySelector('#stepper li[data-n=\"7\"]').classList.contains('cur') === false"));
@@ -718,6 +724,236 @@ export async function run(page, env) {
   check("「回到处理」回到第 3 屏", (await st(page)).step === 3);
   const sweep = await sweepAll(page, check);
   check("每一屏的按钮、输入框都真实点过一遍，没反应的有 " + sweep.dead.length + " 个", sweep.dead.length === 0, sweep.dead.join("；") || ("共点了 " + sweep.n + " 个"));
+
+  /* ================= N. 第 4 步「归类、缺口、选题」（04 的 4.5 至 4.7、TB112 至 TB114、TB116、TB119；P12、P13、P15、P16、P17、P18、P19、P25、P32、ER42、ER49）================= */
+  /* 从第 3 步处理完走到第 6 步出选题：归类确认、每条缺口 2 篇以上支撑、选题数量和各项、查看原文、改了归类只重算后半段、疑似同一版本的标记、出错场景各一次、AI 生成标识。
+     用 5 篇样本（N17 需识别，在等待，不进归类）：A3、N06 中文，W01、W02 是同一研究的两个版本 */
+  {
+    const okN = await resetToStep2(page);
+    check("第 4 步：清空并重来、测试连接、回到第 2 步", okN);
+    const filesN = await upload(page, samples, ["N17", "A3", "N06", "W01", "W02"]);
+    check("第 4 步：加了 5 篇样本（N17 需识别，A3、N06 中文，W01、W02 同一研究的两个版本）", filesN.length === 5, filesN.map(f => f.name.slice(0, 3) + ":" + f.status).join(" "));
+    await setMock(page, { file: "", global: "", delay: "0" });
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+    const wN = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 150000);
+    await page.wait(300);
+    const rN = wN.r;
+    const readyN = rN.status === "finished" && rN.done === 4 && itemOf(rN, "N17")?.proc === "wait" && itemOf(rN, "N17").waitReason === "需要识别，识别功能做好以后再处理";
+    const readyInfo = "status " + rN.status + " done " + rN.done + " failed " + rN.failed + " total " + rN.total + " items " + (rN.items || []).map(i => i.name.slice(0, 3) + ":" + i.procText).join(",") + " step " + (await st(page)).step + " toasts " + JSON.stringify(await toasts(page)) + " mock " + JSON.stringify(await page.eval("window.fgm.mock.scenarios"));
+    check("第 4 步：处理结束，4 篇出了卡片、N17 需识别在等待", readyN, readyInfo);
+    if (!readyN) throw new Error("N 段前置条件失败，停止后续连锁检查：" + readyInfo);
+    /* 处理一结束就自动归类 */
+    const grouped = await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
+    if (!grouped) throw new Error("N 段前置条件失败：自动归类没有结束");
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 5000);
+    await page.wait(300);
+    const aN = await page.eval("window.fgm.getAnalysis()");
+    check("第 4 步：处理完自动归类；进了「确认」屏，主题按模型分的（不少于 1 个）、每篇只归 1 个主题、代表文献不超过 3 篇", grouped && aN.grouping.status === "done" && aN.topics.length >= 1 && aN.topics.every(t => t.reps.length <= 3 && t.name.length <= 15) && new Set(aN.topics.flatMap(t => t.docs)).size === aN.topics.flatMap(t => t.docs).length, JSON.stringify(aN.topics.map(t => [t.name, t.count, t.docs.map(d => d.slice(0, 3))])) + " requests " + JSON.stringify(aN.requestsByPhase));
+    const s4 = await text(page, "#step4");
+    check("第 4 步：确认屏的文字：三件事都可以不改、每一项都有默认值；每行有纳入勾选、主题下拉、要点卡片入口；「我的研究方向（选填）」带说明和示例（AC34、AC62）", has(s4, "三件事都可以不改，每一项都有默认值") && has(s4, "我的研究方向（选填）") && has(await page.eval("document.getElementById('directionIn').placeholder"), "选填。写你大概想做的方向，例如：某一项技术在国内某个行业里的效果") && has(s4, "不填也能往下走") && (await page.eval("document.querySelectorAll('#step4 [data-bind=\"analysisExclude\"]:checked').length")) === 4 && (await page.eval("document.querySelectorAll('#step4 select[data-bind=\"analysisMove\"]').length")) === 4 && has(s4, "新建主题…") && (await page.eval("document.querySelectorAll('#step4 details.card-pop').length")) === 4, "");
+    check("第 4 步：默认全部纳入；「确认，生成缺口」可点，纳入不到 5 篇时提示「文献很少」（P31）", aN.included.length === 4 && aN.excluded.length === 0 && aN.canConfirm.ok === true && has(aN.canConfirm.reason, "文献很少") && !(await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').disabled")), JSON.stringify(aN.canConfirm));
+    check("第 4 步：疑似同一研究的不同版本：W01 与 W02 并排提示，写明只算 1 篇（TB119、AC58）", aN.versions.length === 1 && aN.versions[0].some(n => n.startsWith("W01")) && aN.versions[0].some(n => n.startsWith("W02")) && has(s4, "疑似同一研究的不同版本") && has(s4, "只算 1 篇") && has(s4, "看另一篇"), JSON.stringify(aN.versions));
+    check("第 4 步：主题名称和主要结论的概括带「AI 生成」标识；主要结论带文献编号、原文摘录、页码和「查看原文」（P16、P48）", (await page.eval("document.querySelectorAll('#step4 .ai-tag').length")) >= 2 && has(s4, "主要结论") && has(s4, "查看原文") && /第 \d+ 页/.test(s4), "ai-tag " + (await page.eval("document.querySelectorAll('#step4 .ai-tag').length")));
+    check("第 4 步：页脚「下一步」不可点，写「还差：还没有确认纳入分析的文献」；第 5、6 步在步骤条上还不能点", (await st(page)).foot[2] === false && has((await st(page)).foot[3], "还差：还没有确认纳入分析的文献") && (await page.eval("document.querySelector('#stepper li[data-n=\"5\"]').classList.contains('done') === false")));
+    await page.shot("41-step4-confirm.png");
+    const clips4 = await page.clips("42-step4-confirm", 1400);
+    check("第 4 屏的长页面截图实际生成 " + clips4.names.length + " 段（还要逐张看）", clips4.full > 0 && clips4.names.length === Math.ceil(clips4.full / 1400) && clips4.names.every(n => /^42-step4-confirm-\d+\.png$/.test(n)), "页面高 " + clips4.full + "；文件 " + clips4.names.join("、"));
+
+    /* 修改归类：新建主题、移一篇过去（P13、AC59）；填研究方向 */
+    await page.eval("document.querySelector('#step4 select[data-bind=\"analysisMove\"]').value = '__new'; document.querySelector('#step4 select[data-bind=\"analysisMove\"]').dispatchEvent(new Event('change', { bubbles: true })); 1");
+    await page.waitFor("!!document.getElementById('newTopicName')", 3000, 100);
+    await page.type("#newTopicName", "自建主题甲");
+    await page.eval("Array.from(document.querySelectorAll('#modalBox [data-mact]')).find(function(b){ return b.textContent === '确定'; }).click()");
+    await page.wait(300);
+    await page.type("#directionIn", "人工智能在制造业的效果");
+    await page.wait(200);
+    const aN2 = await page.eval("window.fgm.getAnalysis()");
+    const movedN = aN2.topics.some(t => t.name === "自建主题甲" && t.docs.length === 1 && t.userMade) && aN2.direction === "人工智能在制造业的效果";
+    check("第 4 步：能新建主题并把文献移过去（主题名「自建主题甲」，1 篇）；研究方向逐字键入后完整存下来了（P13、P19）", movedN, "direction " + aN2.direction + "；topics " + JSON.stringify(aN2.topics.map(t => [t.name, t.count])) + "；errors " + page.errors().join(" || "));
+    if (!movedN) throw new Error("N 段前置条件失败：新建主题或研究方向没有生效");
+    check("第 4 步：主题名称不能改（页面上没有改名称的输入框）；移走的那篇不再在原来的主题里", !(await page.eval("document.querySelector('#step4 input[data-live=\"topicName\"]')")) && aN2.topics.flatMap(t => t.docs).length === 4 && new Set(aN2.topics.flatMap(t => t.docs)).size === 4);
+    /* 新建主题的功能已查；把 A3 移回原主题（新主题变空应消失），再把 N06 移到 W01/W02 所在主题。
+       这样缺口同时含同一版本的两篇和另一篇，后面剔除 W01 以后仍有 N06/W02 两篇独立支撑。 */
+    const originalTopicN = aN.topics.find(t => t.docs.some(n => n.startsWith("A3"))).id;
+    const versionsTopicN = aN.topics.find(t => t.docs.some(n => n.startsWith("W02"))).id;
+    await page.eval("(function(){ var s = Array.from(document.querySelectorAll('#step4 select[data-bind=\"analysisMove\"]')).find(function(x){ return /^A3/.test((x.closest('tr').querySelector('.nm-cell') || {}).textContent || ''); }); s.value = " + JSON.stringify(originalTopicN) + "; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    await page.wait(250);
+    await page.eval("(function(){ var s = Array.from(document.querySelectorAll('#step4 select[data-bind=\"analysisMove\"]')).find(function(x){ return /^N06/.test((x.closest('tr').querySelector('.nm-cell') || {}).textContent || ''); }); s.value = " + JSON.stringify(versionsTopicN) + "; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    await page.wait(250);
+    const aN2c = await page.eval("window.fgm.getAnalysis()");
+    check("第 4 步：移回已有主题后空的新主题消失；N06 与 W01/W02 归到同一主题，四篇仍各只出现一次", !aN2c.topics.some(t => t.name === "自建主题甲") && aN2c.topics.some(t => ["N06", "W01", "W02"].every(code => t.docs.some(n => n.startsWith(code)))) && new Set(aN2c.topics.flatMap(t => t.docs)).size === 4, JSON.stringify(aN2c.topics.map(t => [t.name, t.docs.map(n => n.slice(0, 3))])));
+
+    /* 确认，生成缺口：加了延迟才看得见「正在生成缺口」「正在生成候选选题」 */
+    await setMock(page, { delay: "400" });
+    await clickUntil(page, '[data-act="analysisConfirm"]', "window.fgm.getState().step === 5", 3, 5000);
+    const seenGen = new Set(), seenEta = new Set(), midStates = [];
+    for (let i = 0; i < 80; i++) {
+      const t5 = await text(page, "#step5");
+      if (has(t5, "正在生成缺口")) { seenGen.add("缺口"); if (has(t5, "预计约")) seenEta.add("缺口"); }
+      if (has(t5, "正在生成候选选题")) { seenGen.add("选题"); if (has(t5, "预计约")) seenEta.add("选题"); }
+      const cur = await st(page), ph = await page.eval("window.fgm.getAnalysis().phase");
+      if (ph === "gap" || ph === "topic") midStates.push({ phase: ph, step: cur.step, foot: cur.foot });
+      if (ph === "done" || /failed/.test(ph)) break;
+      await page.wait(100);
+    }
+    await page.waitFor("['done','gap-failed','topic-failed'].indexOf(window.fgm.getAnalysis().phase) >= 0", 60000, 150);
+    await page.wait(400);
+    const aN3 = await page.eval("window.fgm.getAnalysis()");
+    const midOk = ["gap", "topic"].every(ph => midStates.some(x => x.phase === ph)) && midStates.every(x => x.step === 5 && x.foot[2] === false);
+    check("第 5 步：点了「确认，生成缺口」进入「看缺口」，缺口和候选选题自动连续生成，中间不用操作；两阶段都实际看到提示和预计时间，且中间状态的页脚「下一步」不可点（TB116、P15、AC07）", seenGen.has("缺口") && seenGen.has("选题") && seenEta.has("缺口") && seenEta.has("选题") && midOk && aN3.phase === "done" && aN3.confirmed, Array.from(seenGen).join("+") + " phase " + aN3.phase + "；中间采样 " + JSON.stringify(midStates));
+    const s5 = await text(page, "#step5");
+    check("第 5 步：缺口清单：每条缺口写明类型（6 类之一）、支撑文献不少于 2 篇、「基于本次 N 篇文献」、支撑篇数，摘录带「已核实」和页码，按支撑从多到少（TB113、AC07、AC38、AC43）", aN3.gaps.length >= 1 && aN3.gaps.every(g => g.supportCount >= 2 && g.N === aN3.N && ["没人研究过的问题", "没研究过的对象或场景", "方法或数据的不足", "结论互相矛盾", "作者明确提出的前进方向", "原因和机制没弄清"].includes(g.type) && g.quotes.length >= 2 && g.quotes.every(q => q.page > 0 && q.quote)) && aN3.gaps.every((g, i) => i === 0 || aN3.gaps[i - 1].supportCount >= g.supportCount) && has(s5, "基于本次 " + aN3.N + " 篇文献") && has(s5, "支撑文献 ") && (await page.eval("document.querySelectorAll('#step5 .gap .vf.y').length")) === aN3.gaps.reduce((n, g) => n + g.quotes.length, 0) && has(s5, "按支撑文献从多到少排"), "gaps " + aN3.gaps.length + " N " + aN3.N + " " + JSON.stringify(aN3.gaps.map(g => [g.type, g.supportCount, g.quotes.length])));
+    const dupGapN = aN3.gaps.find(g => g.quotes.some(q => q.key.startsWith("W01")) && g.quotes.some(q => q.key.startsWith("W02")) && g.quotes.some(q => q.key.startsWith("N06")));
+    check("第 5 步：实际有一条缺口同时引用 W01、W02 和另一篇；同一研究两个版本只算 1 篇（总 3 篇按 2 篇算）（P12）", !!dupGapN && new Set(dupGapN.docs).size === 3 && dupGapN.supportCount === 2 && dupGapN.dupGroups.length === 1, JSON.stringify(aN3.gaps.map(g => [g.docs, g.supportCount, g.dupGroups])));
+    check("第 5 步：主题概览：每个主题的名称、篇数、代表文献（不超过 3 篇）、主要结论带出处；对比表四列（研究问题、数据或材料、方法、主要结论）带页码和「查看原文」；主题概览区域有「AI 生成」标识（P16、AC60）", has(s5, "主题概览") && has(s5, "代表文献：") && has(s5, "对比表") && has(s5, "研究问题") && has(s5, "数据或材料") && has(s5, "方法") && has(s5, "主要结论") && (await page.eval("document.querySelectorAll('#step5 details.tb').length")) >= 1 && (await page.eval("document.querySelectorAll('#step5 .ai-tag').length")) >= 2, "");
+    check("第 5 步：生成完「下一步」才可点，写「候选选题已生成，可以进入下一步」；这两步的实际用量显示出来", (await st(page)).foot[2] === true && has((await st(page)).foot[3], "候选选题已生成") && has(s5, "这两步的实际用量") && aN3.usage.requests >= 3, JSON.stringify(aN3.usage));
+    await page.shot("43-step5-gaps.png");
+    const clips5 = await page.clips("44-step5-gaps", 1400);
+    check("第 5 屏的长页面截图实际生成 " + clips5.names.length + " 段（还要逐张看）", clips5.full > 0 && clips5.names.length === Math.ceil(clips5.full / 1400) && clips5.names.every(n => /^44-step5-gaps-\d+\.png$/.test(n)), "页面高 " + clips5.full + "；文件 " + clips5.names.join("、"));
+
+    /* 查看原文：不能只查栏打开了，还要核到所点文献、页码、原句和真实标亮 */
+    const evN = await page.eval("(function(){ var b = document.querySelector('#step5 [data-act=\"seeAnalysis\"]'); return b ? { id: b.dataset.id, page: Number(b.dataset.page), quote: b.dataset.quote } : null; })()");
+    if (!evN) throw new Error("N 段：找不到要点证据的「查看原文」按钮");
+    await page.eval("document.querySelector('#step5 [data-act=\"seeAnalysis\"]').scrollIntoView({block:'center'}); 1");
+    await page.wait(200);
+    await clickUntil(page, '#step5 [data-act="seeAnalysis"]', "window.fgm.getState().readerOpen === true", 2, 5000);
+    await page.waitFor("window.fgm.getState().reader.fileId === " + JSON.stringify(evN.id) + " && window.fgm.getState().reader.highlights > 0 && !!document.querySelector('#pageView canvas')", 30000, 100);
+    const rdN = await page.eval("window.fgm.getState().reader");
+    check("第 5 步：点「查看原文」原文栏展开，打开的就是所点文献和页码，原句一致且文字页实际有标亮", !!evN && rdN.fileId === evN.id && rdN.page === evN.page && rdN.quote === evN.quote && rdN.verified === true && rdN.highlights > 0 && !rdN.lastError, "点击 " + JSON.stringify(evN) + "；原文栏 " + JSON.stringify(rdN));
+    await page.shot("45-step5-reader.png");
+    await page.eval("document.getElementById('readerClose').click(); 1");
+
+    /* 第 6 步 */
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 6", 2, 5000);
+    await page.wait(300);
+    const aN6 = await page.eval("window.fgm.getAnalysis()");
+    const s6 = await text(page, "#step6");
+    const dts = await page.eval("Array.from(document.querySelectorAll('#step6 dl.kv dt')).map(function(e){ return e.textContent; })");
+    check("第 6 步：进了「看选题」；模拟接口只出 1 个合格的候选，页面写明「这次只生成了 1 个候选选题」和原因、三个办法（P18、AC61）", aN6.topicList.length === 1 && has(s6, "这次只生成了 1 个候选选题") && has(s6, "①回到「确认」减少剔除") && has(s6, "②调整「我的研究方向」") && has(s6, "③补充文献以后再来"), "topics " + aN6.topicList.length);
+    check("第 6 步：每个候选选题 7 项齐全没有空项；支撑至少 2 篇文献、3 条已核实的摘录；对应 1 条缺口（TB114、AC10、AC61）", aN6.topicList.every(t => ["title", "question", "noveltyText", "valueText", "risks", "noveltyReason", "valueReason", "rankReason"].every(k => t[k]) && t.quotes.length >= 3 && new Set(t.docs).size - t.dupGroups.length >= 2 && t.gap && t.gap.id) && dts.length === 7 && ["题目", "要回答的研究问题", "对应的缺口", "新意在哪里", "价值在哪里", "支撑文献及原文摘录", "难点与风险"].every((x, i) => dts[i] === x), JSON.stringify(dts));
+    check("第 6 步：对比表三项分数、总分、排序理由，旁边「AI 评分」和评分规则；「文献支撑」按 P17 由程序算（2 篇 3 条是 2 分），总分 = 35% + 35% + 30%（P17、AC38）", has(s6, "AI 评分") && has(s6, "有新意") && has(s6, "有价值") && has(s6, "文献支撑") && has(s6, "总分") && has(s6, "排序理由") && has(s6, "评分规则") && aN6.topicList.every(t => Math.abs(t.total - (t.novelty * 0.35 + t.value * 0.35 + t.support * 0.3)) < 0.051 && (t.support === 2 || t.docs.length - t.dupGroups.length >= 3)), JSON.stringify(aN6.topicList.map(t => [t.novelty, t.value, t.support, t.total])));
+    check("第 6 步：研究思路提示三部分，各标「来自某篇文献的做法」（附出处和「查看原文」）或「AI 的推测」；有「选这个，生成初稿」（P22）", has(s6, "研究思路提示") && has(s6, "可能的数据或材料来源") && has(s6, "技术路线或研究设计") && has(s6, "主要难点") && has(s6, "来自某篇文献的做法") && has(s6, "AI 的推测") && has(s6, "出处：") && has(s6, "选这个，生成初稿") && (await page.eval("document.querySelectorAll('#step6 .ai-tag').length")) >= 3, "");
+    await page.eval("document.querySelector('#step6 [data-act=\"pickTopic\"]').click(); 1");
+    await page.wait(300);
+    check("第 6 步：点「选这个，生成初稿」：第 7 步还没有做，给一句说明，不报错、不跳步；页脚「下一步」仍不可点", (await st(page)).step === 6 && (await st(page)).foot[2] === false && (await toasts(page)).some(t => has(t, "初稿和导出还没有做")), JSON.stringify(await toasts(page)));
+    await page.shot("46-step6-topics.png");
+    const clips6b = await page.clips("47-step6-topics", 1400);
+    check("第 6 屏的长页面截图实际生成 " + clips6b.names.length + " 段（还要逐张看）", clips6b.full > 0 && clips6b.names.length === Math.ceil(clips6b.full / 1400) && clips6b.names.every(n => /^47-step6-topics-\d+\.png$/.test(n)), "页面高 " + clips6b.full + "；文件 " + clips6b.names.join("、"));
+
+    /* 缺口生成后回到「上传」：只能查看（P32 ②、AC78） */
+    await clickUntil(page, '#stepper li[data-n="2"]', "window.fgm.getState().step === 2", 2, 3000);
+    const s2b = await text(page, "#step2");
+    check("缺口生成后回到「上传」：清单可以看，没有选择文件和「开始分析」，勾选框不可用，写明到哪里去增减（AC78）", has(s2b, "只能查看清单") && has(s2b, "回「确认」剔除") && (await page.eval("document.querySelector('#step2 [data-bind=\"chk\"]').disabled")) && !(await page.eval("document.querySelector('[data-act=\"pick\"]')")) && !(await page.eval("document.querySelector('[data-act=\"start\"]')")) && (await page.eval("document.querySelectorAll('#step2 tr[data-file]').length")) === 5, "");
+    await page.shot("48-step2-locked.png");
+
+    /* 改了确认内容只重算后半段（TB116、AC36、AC06）：剔除真正被缺口和选题引用的 W01 */
+    await clickUntil(page, '#stepper li[data-n="4"]', "window.fgm.getState().step === 4", 2, 3000);
+    await page.wait(200);
+    const beforeN = await page.eval("window.fgm.getAnalysis().requestsByPhase");
+    const excludedId = ((await RUN(page)).items.find(i => /^W01[^0-9]/.test(i.name)) || {}).id;
+    const cardsBefore = JSON.stringify((await RUN(page)).cards);
+    await page.eval("Array.from(document.querySelectorAll('#step4 [data-bind=\"analysisExclude\"]')).find(function(x){ return x.dataset.id && /^W01/.test((x.closest('tr').querySelector('.nm-cell')||{}).textContent||'') ; }).click(); 1");
+    await page.wait(300);
+    const aN7 = await page.eval("window.fgm.getAnalysis()");
+    check("第 4 步：剔除已被引用的 W01 以后标成「确认内容改过，还没重算」；「确认，生成缺口」仍可点（P15 ⑤只在重算进行中锁）", aN7.dirty === true && aN7.excluded.some(n => n.startsWith("W01")) && aN7.canConfirm.ok === true && has(await text(page, "#step4"), "确认内容改过"), JSON.stringify(aN7.canConfirm));
+    await setMock(page, { delay: "400" });
+    await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').click(); 1");
+    await page.waitFor("window.fgm.getState().step === 5 && window.fgm.getAnalysis().busy", 5000, 100);
+    await clickUntil(page, '#stepper li[data-n="4"]', "window.fgm.getState().step === 4", 2, 3000);
+    await page.wait(150);
+    const recalcMid = await page.eval("window.fgm.getAnalysis()");
+    check("第 4 步：真实重算进行中回到确认屏，「确认，生成缺口」不可点，旁边写「正在重算」（P15 ⑤）", recalcMid.busy && await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').disabled") && has(await text(page, "#step4"), "正在重算"), "phase " + recalcMid.phase + "；canConfirm " + JSON.stringify(recalcMid.canConfirm));
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    await page.wait(400);
+    const aN8 = await page.eval("window.fgm.getAnalysis()");
+    const afterN = aN8.requestsByPhase;
+    const lastGoodGaps = JSON.stringify(aN8.gaps), lastGoodTopics = JSON.stringify(aN8.topicList);
+    check("第 4 步：改了确认内容再确认：只重算缺口和选题，归类不重做、要点卡片没有重新生成；结果里不再有被剔除的 W01（AC36、AC06）", afterN.gap === beforeN.gap + 1 && afterN.topic === beforeN.topic + 1 && afterN.group === beforeN.group && JSON.stringify((await RUN(page)).cards) === cardsBefore && aN8.N === 3 && aN8.gaps.length >= 1 && aN8.gaps.every(g => !g.docs.includes(excludedId)) && aN8.topicList.every(t => !t.docs.includes(excludedId)) && aN8.dirty === false, JSON.stringify([beforeN, afterN]) + " N " + aN8.N);
+    check("第 4 步：重算完成后「确认，生成缺口」恢复可点，并写「这次是重算」", !(await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').disabled")) && has(await text(page, "#step4"), "这次是重算"), "");
+
+    /* 出错场景各触发一次（ER49、P10、P38）：找缺口超时 → 失败说明 + 重试；重试仍报错；出选题缺项 → 候选选题失败、缺口还在；限流一次后正常；缺口一条也没有 */
+    const setPhase = async (kind, sc) => { await page.setSelect("#mockPhaseKind", kind); await page.setSelect("#mockPhase", sc); await page.wait(150); return page.eval("JSON.stringify(window.fgm.mock.scenarios.byPhase || {})"); };
+    await setPhase("gap", "timeout");
+    await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').click(); 1");
+    await page.waitFor("window.fgm.getAnalysis().phase === 'gap-failed'", 120000, 200);
+    await page.wait(300);
+    const aF1 = await page.eval("window.fgm.getAnalysis()");
+    const s5f = await text(page, "#step5");
+    check("出错：找缺口超时（mockTimeout 1 秒）自动重新请求 3 次仍失败 → 「生成缺口失败」、说明原因、给「重试」；重算失败时上一次的缺口和选题还在（ER49）", aF1.phase === "gap-failed" && aF1.fail.step === "gap" && has(aF1.fail.message, "超过 180 秒没有返回") && aF1.gaps && aF1.gaps.length >= 1 && JSON.stringify(aF1.gaps) === lastGoodGaps && JSON.stringify(aF1.topicList) === lastGoodTopics && has(s5f, "生成缺口失败") && has(s5f, "重试") && has((await st(page)).foot[3], "生成缺口失败，点「重试」") && (await st(page)).foot[2] === false, JSON.stringify(aF1.fail) + " requests " + JSON.stringify(aF1.requestsByPhase));
+    await page.shot("49-step5-gap-failed.png");
+    await setPhase("gap", "error");
+    await page.eval("document.querySelector('#step5 [data-act=\"analysisRetry\"]').click(); 1");
+    await page.waitFor("window.fgm.getAnalysis().phase === 'gap-failed' && window.fgm.getAnalysis().requestsByPhase.gap >= " + (aF1.requestsByPhase.gap + 4), 120000, 200);
+    await page.wait(300);
+    const aF2 = await page.eval("window.fgm.getAnalysis()");
+    check("出错：接口报错同样自动重新请求 3 次仍失败，说明「模型接口报错」；要点卡片和归类都在", aF2.phase === "gap-failed" && has(aF2.fail.message, "模型接口报错") && (await RUN(page)).cards && Object.keys((await RUN(page)).cards).length === 4 && aF2.grouping.status === "done", JSON.stringify(aF2.fail));
+    await setPhase("gap", "rate_limit");
+    await setPhase("topic", "invalid-missing");
+    await page.eval("document.querySelector('#step5 [data-act=\"analysisRetry\"]').click(); 1");
+    await page.waitFor("window.fgm.getAnalysis().phase === 'topic-failed'", 120000, 200);
+    await page.wait(300);
+    const aF3 = await page.eval("window.fgm.getAnalysis()");
+    check("出错：限流一次后自动等待、重新请求就正常（缺口重新生成）；出选题返回的内容缺项 → 重新请求 3 次仍不合格 → 「重算候选选题失败」，缺口清单还在（P38、ER49）", aF3.phase === "topic-failed" && aF3.fail.step === "topic" && has(aF3.fail.message, "缺了必填的项") && aF3.gaps.length >= 1 && JSON.stringify(aF3.topicList) === lastGoodTopics && has(await text(page, "#step5"), "重算候选选题失败"), JSON.stringify(aF3.fail) + " " + JSON.stringify(aF3.requestsByPhase));
+    await page.shot("50-step6-topic-failed.png");
+    await setPhase("topic", "");
+    await page.eval("document.querySelector('#step5 [data-act=\"analysisRetry\"]').click(); 1");
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    await page.wait(300);
+    const aF4 = await page.eval("window.fgm.getAnalysis()");
+    check("出错：「重试」从失败的那一步接着做（只重做出选题，不重做缺口），生成完候选选题", aF4.phase === "done" && aF4.topicList.length >= 1 && aF4.requestsByPhase.gap === aF3.requestsByPhase.gap && aF4.requestsByPhase.topic === aF3.requestsByPhase.topic + 1, JSON.stringify(aF4.requestsByPhase));
+    /* 空结果、拒答、返回空、格式读不出来、编造引用、网络断开、次数超限（找缺口那一步各一次，只核对类别和说明） */
+    const errCases = [["refuse", "模型拒答"], ["empty", "返回空的内容"], ["invalid-format", "格式读不出来"], ["invalid-fabricated", "不存在或未核实的摘录"], ["network", "网络断开"], ["quota", "厂商限制了调用次数"]];
+    const errOk = [];
+    for (const [sc, msg] of errCases) {
+      await setPhase("gap", sc);
+      await page.eval("document.querySelector('#stepper li[data-n=\"4\"]').click(); 1");
+      await page.wait(200);
+      await page.eval("document.querySelector('[data-act=\"analysisConfirm\"]').click(); 1");
+      await page.waitFor("window.fgm.getAnalysis().phase === 'gap-failed'", 120000, 200);
+      const ax = await page.eval("window.fgm.getAnalysis()");
+      errOk.push(sc + ":" + (has(ax.fail.message, msg) ? "ok" : ax.fail.message));
+    }
+    check("出错：拒答、返回空、格式读不出来、编造引用、网络断开、调用次数超限：各按类别失败，说明用 04 的原句（自动重新请求 3 次仍不行）", errOk.every(x => x.endsWith(":ok")), errOk.join(" | "));
+    await setPhase("gap", "gaps-empty");
+    await page.eval("document.querySelector('#step5 [data-act=\"analysisRetry\"]').click(); 1");
+    await page.waitFor("window.fgm.getAnalysis().phase === 'done'", 60000, 150);
+    await page.wait(300);
+    const aE = await page.eval("window.fgm.getAnalysis()");
+    const s5e = await text(page, "#step5");
+    check("空结果（P15 ④）：一条合格缺口也没有 → 写「按这次纳入的 3 篇文献，没有找到有 2 篇以上文献支撑的研究缺口」和三个办法；没有发选题请求", aE.phase === "done" && aE.gaps.length === 0 && aE.topicList.length === 0 && has(s5e, "按这次纳入的 3 篇文献，没有找到有 2 篇以上文献支撑的研究缺口") && has(s5e, "①回到「确认」减少剔除") && has(s5e, "③补充文献以后再来") && aE.requestsByPhase.topic === aF4.requestsByPhase.topic, "topic requests " + aE.requestsByPhase.topic + " vs " + aF4.requestsByPhase.topic);
+    await page.shot("51-step5-empty.png");
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 6", 2, 5000);
+    check("空结果：第 6 步写「这次一个候选选题也没有生成」，指回「看缺口」（P18）", has(await text(page, "#step6"), "这次一个候选选题也没有生成") && has(await text(page, "#step6"), "回到看缺口"), "");
+    await page.shot("52-step6-none.png");
+    /* 低证据提示（P39、ER50）和不相关默认剔除（P25）真正走一遍界面，不停在「测试条能设置」 */
+    await setPhase("gap", "");
+    await setPhase("group", "irrelevant");
+    const cfgNow = await page.eval("JSON.stringify(window.fgm.mock.scenarios.byPhase)");
+    check("测试条：「归类/缺口/选题 的场景」能按请求种类设置（写进模拟接口的配置）", has(cfgNow, '"group":"irrelevant"'), cfgNow);
+    await resetToStep2(page);
+    await setMock(page, { file: "", global: "one-verified", delay: "0" });
+    await upload(page, samples, ["N06", "A3", "N26"]);
+    await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
+    const lowRun = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 90000);
+    const lowGrouped = await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
+    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 5000);
+    await page.wait(300);
+    const aLow = await page.eval("window.fgm.getAnalysis()");
+    const lowText = await text(page, "#step4");
+    check("ER50、P25 实走：3 篇各只有 1 条已核实；最后一篇默认因「不相关」剔除，其余 2 篇触发低证据顶部提示和「继续」", lowRun.r.status === "finished" && lowGrouped && aLow.included.length === 2 && aLow.excluded.some(n => n.startsWith("N26")) && has(lowText, "有 2 篇文献可信证据太少，建议换模型后再试") && has(lowText, "因标记为不相关而没有纳入") && has(lowText, "全部恢复纳入"), "included " + aLow.included.length + "；excluded " + JSON.stringify(aLow.excluded));
+    await page.shot("53-step4-low-irrelevant.png");
+    await page.eval("document.querySelector('#step4 [data-act=\"lowOk\"]').click(); 1");
+    await page.wait(250);
+    check("低证据提示点「继续」以后提示收起，文献和归类保留", !(await page.eval("document.getElementById('lowBox')")) && (await page.eval("window.fgm.getAnalysis().grouping.status")) === "done" && (await page.eval("window.fgm.getAnalysis().topics.length")) >= 1);
+    await page.eval("document.querySelector('#step4 [data-act=\"restoreAll\"]').click(); 1");
+    await page.wait(250);
+    const aRestored = await page.eval("window.fgm.getAnalysis()");
+    check("点「全部恢复纳入」以后，不相关的文献也恢复纳入，3 篇都在；原因提示随之消失", aRestored.included.length === 3 && aRestored.excluded.length === 0 && !(await page.eval("document.getElementById('irrelevantBox')")), JSON.stringify(aRestored.included));
+    await setPhase("group", "");
+    await setMock(page, { global: "" });
+    const errsN = page.errors();
+    check("第 4 步这一段页面没有报错（控制台 " + errsN.length + " 条）", errsN.length === 0, errsN.slice(0, 5).join(" || "));
+  }
 
   /* ================= K. 普通模式（不带 ?mock=1） ================= */
   /* v0.5（第 2 步）：普通模式下 DeepSeek 可以选、模型框可以选、单价表和「还没有 Key？」能看到。

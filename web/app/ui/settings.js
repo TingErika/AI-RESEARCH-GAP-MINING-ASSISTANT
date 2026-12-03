@@ -1,5 +1,6 @@
 /* 第 1 步「设置」这一屏（04 的 4.2、TB101、TB102 的页面部分）。
    v0.1（第 1 步）：厂商没有定，三家候选都列出来但不可选，模型框空着，「测试连接」不可点；?mock=1 时多一个「模拟接口（测试用）」。
+   v0.5（第 4 步，2026-12-02 顺手做的）：「还没有 Key？」的三步各给自己的页面链接（注册、充值、API Key）。
    v0.2（第 3 步第二段）：处理进行中锁住厂商、模型、Key，旁边写明「处理结束后才能修改」（P2）；「还没有 Key？」的三步说明搭好结构；
      Key 改了以后告诉处理流程（ctx.process.noteSettings）。
    v0.3（2026-12-02，外观重做）：设置盒子里厂商、模型并排，Key 和「测试连接」各占一整行（只加了 class）。
@@ -81,11 +82,17 @@ function helpHtml(vendor, open) {
     const v = getVendor(vendor);
     const est = estimateRunCost(vendor, defaultTextModel(vendor), { peak: false });
     const sentence = est ? esc(estimateSentence(est)) : "暂时估不出来";
-    const link = '<a href="' + esc(v.platformUrl) + '" target="_blank" rel="noopener">' + esc(v.platformUrl) + "</a>";
-    return '<details id="helpBox"' + (open ? " open" : "") + '><summary>还没有 Key？</summary><p>照下面三步做（厂商是 ' + esc(v.name) + " 官方）：</p><ol class=\"help-steps\">" +
-      "<li><b>注册</b>：在 " + esc(v.name) + " 开放平台注册（用手机号或邮箱）：" + link + "。</li>" +
-      "<li><b>充值</b>：在 " + esc(v.name) + " 开放平台的充值页充值。预计花费的口径：" + sentence + "。" + (est ? esc(est.note) : "有了单价表以后才能算。") + "</li>" +
-      "<li><b>复制 Key</b>：在 " + esc(v.name) + " 开放平台的 API Key 页面新建一个 Key，复制后粘贴到上面的输入框。</li></ol>" +
+    const a = (url, text) => '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(text || url) + "</a>";
+    const link = a(v.platformUrl);
+    /* v0.5（第 4 步顺手做的）：三步各给自己的页面链接（注册、充值、API Key），开放平台首页留着做总入口 */
+    const pg = v.pages || {};
+    const signup = pg.signup ? "：" + a(pg.signup) : "：" + link;
+    const topUp = pg.topUp ? "：" + a(pg.topUp) : "";
+    const apiKeys = pg.apiKeys ? "：" + a(pg.apiKeys) : "";
+    return '<details id="helpBox"' + (open ? " open" : "") + '><summary>还没有 Key？</summary><p>照下面三步做（厂商是 ' + esc(v.name) + " 官方，开放平台：" + link + "）：</p><ol class=\"help-steps\">" +
+      "<li><b>注册</b>：在 " + esc(v.name) + " 开放平台注册（用手机号或邮箱）" + signup + "。</li>" +
+      "<li><b>充值</b>：在 " + esc(v.name) + " 开放平台的充值页充值" + topUp + "。预计花费的口径：" + sentence + "。" + (est ? esc(est.note) : "有了单价表以后才能算。") + "</li>" +
+      "<li><b>复制 Key</b>：在 " + esc(v.name) + " 开放平台的 API Key 页面新建一个 Key" + apiKeys + "，复制后粘贴到上面的输入框。</li></ol>" +
       '<p class="small muted">单价和时段见上面的「单价和时段」面板。页面上不会出现编造的价格。</p></details>';
   }
   return '<details id="helpBox"' + (open ? " open" : "") + '><summary>还没有 Key？</summary><p>照下面三步做：</p><ol class="help-steps">' +

@@ -1,7 +1,8 @@
 /* 自测：card-parse.js（返回内容的解析和合格性检查；04 的 P10、P48、ER13） */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCard, parseTranslations, extractJson, looksLikeRefusal, isSimplifiedChinese, isEnglishQuote, INVALID, CARD_ITEMS, NOT_FOUND } from "../../web/app/core/card-parse.js";
+import { parseCard, parseTranslations, extractJson, looksLikeRefusal, isSimplifiedChinese, isEnglishQuote, matchInputQuote, INVALID, CARD_ITEMS, NOT_FOUND } from "../../web/app/core/card-parse.js";
+import { normalizeText } from "../../web/app/core/normalize.js";
 
 const good = (over = {}) => ({
   items: CARD_ITEMS.map((name, i) => ({ item: name, text: "这是第 " + (i + 1) + " 项的概括。", quote: "原文第 " + (i + 1) + " 句。", page: i + 1, ...over })),
@@ -112,7 +113,50 @@ test("不合格：汇总时引用了不存在的摘录（改写、页码换了�
   const card3 = card.map((it, i) => (i === 0 ? { ...it, quote: "原文第 1 句（改写）。" } : it));
   assert.equal(parseCard(J({ items: card3 }), { pageCount: 10, fromQuotes }).kind, "QUOTE");
   const card4 = card.map((it, i) => (i === 1 ? { ...it, page: 3 } : it));
-  assert.equal(parseCard(J({ items: card4 }), { pageCount: 10, fromQuotes }).kind, "QUOTE");
+  /* v0.2（W07 的缺陷）：摘录和输入一致、只是页码写错了，也算一致，页码用输入的那一条 */
+  const p4 = parseCard(J({ items: card4 }), { pageCount: 10, fromQuotes });
+  assert.equal(p4.ok, true);
+  assert.equal(p4.card.items[1].page, 2, "页码改成输入的那一条的");
+});
+
+test("W07 的缺陷：英文摘录只在空格、引号、破折号的写法上和输入不同，规范化以后一致，用输入的原文和页码", () => {
+  const full = "The “wrong kind” of AI—task-based models—may reduce employment; we call this ‘hollowing out’.";
+  const fromQuotes = [{ quote: full, page: 7 }];
+  const mk = q => good().items.map((it, i) => (i === 2 ? { ...it, quote: q, page: 7 } : { ...it, quote: NOT_FOUND, page: null }));
+  const p = parseCard(J({ items: mk('The "wrong kind" of AI-task-based models-may reduce employment; we call this \'hollowing out\'.') }), { pageCount: 15, fromQuotes });
+  assert.equal(p.ok, true, "弯引号、破折号、空格的差别不算改写");
+  assert.equal(p.card.items[2].quote, full, "卡片上用输入的原文");
+  assert.equal(p.card.items[2].page, 7);
+});
+
+test("W07 的缺陷：模型照抄的是汇总输入里截短到 200 字的那一段，也算一致，卡片上用完整的原文", () => {
+  const full = "Word ".repeat(60).trim() + " END-OF-QUOTE.";   /* 300 多个字符，超过 200 */
+  const sent = full.slice(0, 200);
+  assert.notEqual(normalizeText(sent), normalizeText(full));
+  const fromQuotes = [{ quote: full, page: 3, sent }];
+  const mk = q => good().items.map((it, i) => (i === 0 ? { ...it, quote: q, page: 3 } : { ...it, quote: NOT_FOUND, page: null }));
+  assert.equal(parseCard(J({ items: mk(sent) }), { pageCount: 15, fromQuotes }).ok, true);
+  assert.equal(parseCard(J({ items: mk(sent) }), { pageCount: 15, fromQuotes }).card.items[0].quote, full);
+  /* 没给 sent 的旧用法：截短的对不上完整的，只有全文才一致 */
+  assert.equal(parseCard(J({ items: mk(sent) }), { pageCount: 15, fromQuotes: [{ quote: full, page: 3 }] }).kind, "QUOTE");
+  assert.equal(parseCard(J({ items: mk(full) }), { pageCount: 15, fromQuotes: [{ quote: full, page: 3 }] }).ok, true);
+});
+
+test("W07 的缺陷：摘录被改写、换成译文、或者换了文献，仍按不合格「汇总时引用了不存在的摘录」", () => {
+  const en = "We find that exposure to task-based models reduces employment.";
+  const fromQuotes = [{ quote: en, page: 4 }, { quote: "人工智能显著提升了生产率。", page: 2 }];
+  const mk = q => good().items.map((it, i) => (i === 1 ? { ...it, quote: q, page: 4 } : { ...it, quote: NOT_FOUND, page: null }));
+  assert.equal(parseCard(J({ items: mk("任务型模型降低了就业。") }), { pageCount: 15, fromQuotes }).kind, "QUOTE", "译文代替原文");
+  assert.equal(parseCard(J({ items: mk("We find that task-based models raise employment.") }), { pageCount: 15, fromQuotes }).kind, "QUOTE", "改写");
+  assert.equal(parseCard(J({ items: mk("Another paper says something else entirely.") }), { pageCount: 15, fromQuotes }).kind, "QUOTE", "编造");
+  assert.equal(parseCard(J({ items: mk(en) }), { pageCount: 15, fromQuotes }).ok, true);
+});
+
+test("matchInputQuote：规范化一致就返回输入的那一条；空白串、对不上返回 null", () => {
+  assert.equal(matchInputQuote("原文 第１句", [{ quote: "原文第 1 句。", page: 1 }]), null, "句号不同就不一致");
+  assert.equal(matchInputQuote("原文 第１句。", [{ quote: "原文第 1 句。", page: 1 }])?.page, 1);
+  assert.equal(matchInputQuote("   ", [{ quote: "x", page: 1 }]), null);
+  assert.equal(matchInputQuote("x", null), null);
 });
 
 test("翻译的解析：条数一致、每句是简体中文；少一句、有空句、不是中文、格式不对都不合格", () => {

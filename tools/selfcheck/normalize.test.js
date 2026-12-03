@@ -72,3 +72,19 @@ test("normalizeWithMap：map 指回原字符串的下标，展开的连字两个
   assert.equal(r3.text, "xy");
   assert.deepEqual(r3.map, [0, 3]);
 });
+
+test("v0.2（W07 的缺陷）：英文的弯引号、书名号、各种破折号、省略号统一写法（PDF 读出的和模型照抄的常常只差在这里）", () => {
+  assert.equal(normalizeText("The “wrong kind” of AI"), normalizeText('The "wrong kind" of AI'));
+  assert.equal(normalizeText("‘hollowing out’"), normalizeText("'hollowing out'"));
+  assert.equal(normalizeText("AI—task based—models"), normalizeText("AI-task based-models"));
+  assert.equal(normalizeText("AI–task‐based‑models"), normalizeText("AI-task-based-models"));
+  assert.equal(normalizeText("more…"), normalizeText("more..."));
+  assert.equal(normalizeText("«x»"), normalizeText('"x"'));
+  assert.equal(normalizeText("—"), "-");
+  /* 中文标点不动 */
+  assert.equal(normalizeText("《报告》"), "《报告》");
+  /* 带下标映射时，映射指着原文字符 */
+  const r = normalizeWithMap("“a”");
+  assert.equal(r.text, '"a"');
+  assert.deepEqual(r.map, [0, 1, 2]);
+});

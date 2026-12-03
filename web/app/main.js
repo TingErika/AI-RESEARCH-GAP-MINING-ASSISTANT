@@ -1,6 +1,7 @@
 /* 入口：启动顺序照原型（打开网页就在第 1 步，不用安装、不用登录）。
    ① 看网址带不带 ?mock=1；② 打开本机存储，按 P14 方案一决定上一次的清单接着用还是清除；
-   ③ 看是不是后开的窗口（ER43）；④ 接上第 3 步的处理流程（恢复处理状态；被刷新打断的接着做）；⑤ 画页面；
+   ③ 看是不是后开的窗口（ER43）；④ 接上第 3 步的处理流程（恢复处理状态；被刷新打断的接着做）；
+   ④b 接上归类、缺口、选题的流程（core/analysis.js，第 4 步 v0.2）：出过卡片的文献交给它，第 4、5、6 屏按它的状态画；⑤ 画页面；
    ⑥ 心跳：窗口锁每 2 秒、P14 的时间每 60 秒；关页面时记「已关闭」。
    只加载本仓库 web/vendor/ 里的 pdf.js，不加载任何第三方脚本；路径都是相对的。 */
 
@@ -13,7 +14,14 @@ import { renderPlaceholder } from "./ui/placeholder.js";
 import { createReader } from "./ui/reader.js";
 import { parseMock, testConnection, initMockBar, parseMockNumbers, mockConfigFromSearch } from "./ui/mock.js";
 import { createProcessScreen } from "./ui/process-screen.js";
-import { createPipeline, storeAdapter } from "./core/process.js";
+import { createConfirmScreen } from "./ui/confirm-screen.js";
+import { createGapsScreen } from "./ui/gaps-screen.js";
+import { createTopicsScreen } from "./ui/topics-screen.js";
+import { createAnalysis } from "./core/analysis.js";
+import { openEvidence } from "./ui/analysis-view.js";
+import { createPipeline, storeAdapter, RUN_STATUS } from "./core/process.js";
+import { PROC } from "./core/process-util.js";
+import { READ_STATUS } from "./core/pdf-text.js";
 import { createMockCardModel } from "./core/mock-cards.js";
 import { createModel } from "./core/model.js";
 import { isSelectable, defaultTextModel, priceTableFor, isPeakTime } from "./core/vendors.js";
@@ -21,8 +29,8 @@ import { isSelectable, defaultTextModel, priceTableFor, isPeakTime } from "./cor
 /* 网页内部的版本号，跟着开发步的版本走（开发计划第 5 节的分步）。规则：写成 "step<开发步号>-v<主>.<次>"，
    取页面里已经做出来的最高一个开发步和它的版本号；一个开发步升了版本，这里跟着改。只在 ?mock=1 时显示（window.fgm.version），
    普通模式的使用者看不到。改这个数不算改页面，不用单独留快照，跟着同一个开发步的改动一起记。
-   现在：第 1 步 v0.3、第 3 步 v0.2（第二段：界面和接线），所以写 step3-v0.2（第 2 步 v0.1 的开发步号比 3 小，不改这里）。 */
-export const APP_VERSION = "step3-v0.2";
+   现在：第 4 步 v0.2（归类、缺口、选题的审查修复），所以写 step4-v0.2。 */
+export const APP_VERSION = "step4-v0.2";
 
 async function main() {
   const mock = parseMock(location.search);
@@ -57,14 +65,49 @@ async function main() {
   ctx.reader = createReader(ctx);
   ctx.intake = createIntake(ctx);
   ctx.process = createProcessScreen(ctx, { pipeline, model: cardModel });
+  /* 归类、缺口、选题（第 4 步 v0.2）。模型接口和重新请求的参数和第 3 步一样；结果存在本机存储的 state 仓（键 analysis），关页面时随清单一起清除。
+     没有规划提纲和初稿（第 7 步还没有做），所以改确认内容时不弹 P42 的确认 */
+  const analysis = createAnalysis({
+    model: cardModel,
+    retryDelaysMs: numbers.retryDelaySec != null ? [numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000, numbers.retryDelaySec * 1000] : undefined,
+    timeoutMs: numbers.timeoutSec != null ? numbers.timeoutSec * 1000 : undefined,
+    store: ctx.store ? { load: () => ctx.store.state.get("analysis"), save: v => ctx.store.state.set("analysis", v) } : null,
+    prices: mock ? undefined : () => priceTableFor(ctx.settings.vendor, currentTextModel(), { peak: isPeakTime(ctx.settings.vendor) }),
+    hasKey: () => mock || !!(ctx.settings.key || "").trim(),
+  });
+  ctx.analysis = analysis;
+  ctx.openEvidence = (q, fileId) => openEvidence(ctx, q, fileId);
+  ctx.confirm = createConfirmScreen(ctx, { a: analysis });
+  ctx.gaps = createGapsScreen(ctx, { a: analysis });
+  ctx.topicsScreen = createTopicsScreen(ctx, { a: analysis });
+  /* 出过卡片的文献和只有题录的文献交给归类；清单、处理状态一变就同步一次 */
+  const syncAnalysis = () => {
+    if (!ctx.S.started) return;
+    const list = [];
+    for (const f of ctx.S.files) {
+      if (f.checking) continue;
+      const it = pipeline.item(f.id);
+      if (it && it.proc === PROC.DONE && pipeline.card(f.id)) list.push({ id: f.id, name: f.name, card: pipeline.card(f.id), excluded: it.excluded || !f.checked });
+      else if (f.status === READ_STATUS.TITLE_ONLY && !it) list.push({ id: f.id, name: f.name, card: null, titleOnly: true });
+    }
+    analysis.setDocs(list);
+    /* 第 3 步处理完、还没有归类过：自动归类一次 */
+    const g = pipeline.progress();
+    if (g.status === RUN_STATUS.FINISHED && analysis.state().grouping.status === "idle" && list.length && analysis.includedDocs().length) analysis.group();
+  };
+  ctx.syncAnalysis = syncAnalysis;
   /* 有改动：先把清单和 pipeline 对上（勾选的进 pipeline、取消勾选的标成已剔除），再重画 */
   ctx.onChange = () => { ctx.process.syncFiles(); frame.renderAll(); };
-  frame.setStepRenderer(n => (n === 1 ? renderSettings(ctx) : n === 2 ? renderUpload(ctx) : n === 3 ? ctx.process.render() : renderPlaceholder(ctx, n)));
+  frame.setStepRenderer(n => (n === 1 ? renderSettings(ctx) : n === 2 ? renderUpload(ctx) : n === 3 ? ctx.process.render() : n === 4 ? ctx.confirm.render() : n === 5 ? ctx.gaps.render() : n === 6 ? ctx.topicsScreen.render() : renderPlaceholder(ctx, n)));
   initSettings(ctx);
   initUpload(ctx);
   initMockBar(ctx);
   /* 恢复上一次的处理状态、卡片、用量；被刷新打断的接着做（4.4「刷新或中断」） */
   await ctx.process.init();
+  await analysis.load();
+  syncAnalysis();
+  /* 归类、缺口、选题一有变化就重画当前这一屏 */
+  analysis.on(e => { if (ctx.S.step >= 4 && ctx.S.step <= 6) frame.renderAll(); });
 
   /* 测试条（只有 ?mock=1 才有） */
   $("mockStorage")?.addEventListener("change", e => { ctx.simulateStorageFull = e.target.checked; });
@@ -73,6 +116,7 @@ async function main() {
       ctx.reader.close();
       $("drawer").classList.remove("on");
       ctx.process.reset();
+      analysis.reset();
       await ctx.resetSession();
       frame.go(1);
       frame.toast("已清空。Key 保留。", "ok");
@@ -114,6 +158,9 @@ async function main() {
     },
     /* 第 3 步：处理进度、每篇的状态、卡片、用量、模拟接口发了几次请求 */
     getRun: () => ctx.process.snapshot(),
+    /* 第 4 至 6 步：归类、缺口、选题的状态 */
+    getAnalysis: () => analysis.snapshot(),
+    analysisState: () => analysis.state(),
     card: id => pipeline.card(id),
     mock: { scenarios: ctx.mockScenarios, numbers },
     openReader: opts => ctx.reader.open(opts),

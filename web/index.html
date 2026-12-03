@@ -10,6 +10,7 @@
 <body>
 
 <!-- 测试条：只有网址带 ?mock=1 时显示（04 的 P46 测试专用的模拟接口），平时不出现 -->
+<!-- v0.3（第 4 步）：加「归类/缺口/选题 的场景」两个下拉框和几个新场景 -->
 <div id="mockBar" class="hidden">
   <strong>测试模式</strong>
   <span>现在用的是模拟接口，不花 Key 的钱。</span>
@@ -46,6 +47,35 @@
       <option value="no_balance">Key 余额不足</option>
       <option value="one-verified">只 1 条能核实</option>
       <option value="summary-bad">汇总时改写摘录</option>
+      <option value="summary-truncated">汇总时照抄截短的摘录</option>
+      <option value="gaps-empty">缺口一条也没有</option>
+      <option value="topics-few">只出 1 个候选选题</option>
+      <option value="irrelevant">归类时标一篇不相关</option>
+    </select>
+  </label>
+  <label>归类/缺口/选题 的场景
+    <select id="mockPhaseKind">
+      <option value="group">归类</option>
+      <option value="gap" selected>找缺口</option>
+      <option value="topic">出选题</option>
+    </select>
+    <select id="mockPhase">
+      <option value="">正常</option>
+      <option value="timeout">超时</option>
+      <option value="error">接口报错</option>
+      <option value="network">网络断开</option>
+      <option value="rate_limit">限流一次后正常</option>
+      <option value="quota">调用次数超限</option>
+      <option value="refuse">拒答</option>
+      <option value="empty">返回空的内容</option>
+      <option value="invalid-format">格式读不出来</option>
+      <option value="invalid-missing">缺了必填的项</option>
+      <option value="invalid-fabricated">引用不存在的摘录</option>
+      <option value="invalid-ref">引用不存在的缺口或文献</option>
+      <option value="invalid-language">该用中文却不是</option>
+      <option value="gaps-empty">缺口一条也没有</option>
+      <option value="topics-few">只出 1 个候选选题</option>
+      <option value="irrelevant">标一篇不相关</option>
     </select>
   </label>
   <label>按篇设置 <input type="text" id="mockFile" placeholder="N17:timeout,W05:refuse" size="24" spellcheck="false"></label>

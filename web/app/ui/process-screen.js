@@ -4,7 +4,8 @@
    ④每篇的要点卡片，处理完一篇显示一篇 ⑤每条摘录的核实状态和解释 ⑥出错篇目的中文说明和处理办法、「重试」
    ⑦提醒语 ⑧处理结束后的实际用量和费用。另外：「AI 生成」标识、页面顶部的说明（限流、网络断开、自动停止的原因）、
    「停止处理」「继续处理」、停止后改过 Key 或模型的确认（P2）、「处理新增的 N 篇」（P32）、「查看原文」。
-   卡片、失败、等待的 HTML 在 card-view.js。 */
+   卡片、失败、等待的 HTML 在 card-view.js。
+   v0.2（第 4 步）：清单或处理状态变了，通知归类那边的流程对一遍文献（ctx.syncAnalysis）。 */
 
 import { escapeHtml as esc, formatTokens, formatDuration } from "../core/util.js";
 import { READ_STATUS } from "../core/pdf-text.js";
@@ -40,6 +41,8 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
       if (it.excluded === !!f.checked) p.exclude(f.id, !f.checked);
     }
     if (list.length) p.enqueue(list);
+    /* 第 4 步：清单变了，归类那边的文献列表也跟着对一遍 */
+    if (ctx.syncAnalysis) ctx.syncAnalysis();
   }
 
   /* ---------- 页脚、顶部 ---------- */
@@ -186,6 +189,7 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
       else if (e.type === "resumed") { S.stopped = false; ctx.save(); }
       else if (e.type === "finished") { S.finished = true; ctx.save(); }
     }
+    if (ctx.syncAnalysis && ["finished", "settled", "done", "fail", "exclude"].includes(e.type)) ctx.syncAnalysis();
     dirty();
   });
 

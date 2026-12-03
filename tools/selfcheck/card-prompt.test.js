@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   segmentPages, markPages, unmarkPages, textPages, buildCardRequest, buildSummaryRequest, buildTranslateRequest,
-  chunkCards, requestChars, CARD_LIMITS, CARD_SYSTEM, SUMMARY_SYSTEM, TRANSLATE_SYSTEM, pageMark,
+  chunkCards, requestChars, CARD_LIMITS, CARD_SYSTEM, SUMMARY_SYSTEM, TRANSLATE_SYSTEM, pageMark, quoteForSummary,
 } from "../../web/app/core/card-prompt.js";
 import { CARD_ITEMS, NOT_FOUND } from "../../web/app/core/card-parse.js";
 
@@ -98,4 +98,18 @@ test("分组：每组的输入字数不超过上限，顺序不变，一组合�
   assert.deepEqual(chunkCards(cards, 100000), [cards]);
   assert.deepEqual(chunkCards([], 100), []);
   assert.deepEqual(chunkCards([mk(5, "z".repeat(1000))], 100).map(g => g.length), [1], "单张超限也单独成组");
+});
+
+test("v0.2（W07 的缺陷）：汇总输入里的摘录截到 200 字（quoteForSummary），汇总请求的规则写明原样照抄原文、英文照抄英文不用译文", () => {
+  const long = "Word ".repeat(60).trim();
+  assert.equal(quoteForSummary(long).length, 200);
+  assert.equal(quoteForSummary("短句"), "短句");
+  assert.equal(quoteForSummary(null), "");
+  const req = buildSummaryRequest(doc, [{ items: [{ item: "方法", text: "t", quote: long, page: 2 }] }, { items: [{ item: "方法", text: "t", quote: "短句", page: 3 }] }]);
+  const input = JSON.parse(req.messages[1].content.split("（JSON）：")[1]);
+  assert.equal(input[0].items[0].quote.length, 200);
+  assert.equal(input[1].items[0].quote, "短句");
+  assert.match(SUMMARY_SYSTEM, /原样照抄/);
+  assert.match(SUMMARY_SYSTEM, /英文文献的摘录照抄英文原文，不要翻译成中文，不要用译文代替/);
+  assert.match(SUMMARY_SYSTEM, /只能从输入各段已经给出的原文摘录里挑一条/);
 });

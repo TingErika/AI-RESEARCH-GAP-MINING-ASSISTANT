@@ -1,4 +1,4 @@
-/* 要点卡片专用的模拟接口（04 的 TB120、P46；开发计划第 3 节第 7 条）。网址带 ?mock=1 才启用，平时不出现；不接真厂商、不发网络请求。
+/* 要点卡片专用的模拟接口（04 的 TB120、P46；开发计划第 3 节第 7 条）。v0.3（2026-12-02）：加 summary-truncated 场景（W07 的缺陷）。网址带 ?mock=1 才启用，平时不出现；不接真厂商、不发网络请求。
    和 model.js 的 createMockModel 同一套调用方式（chat(request) → { ok, content, usage, elapsedMs, model } 或抛 ModelError），
    不同的是：正常情况下返回的卡片，摘录真的取自这一篇文献在请求里读出的文字（每一页前面的【第 N 页】标记之后），页码也对，这样核实才过得去。
 
@@ -28,17 +28,26 @@
      no_balance        Key 余额不足（HTTP 402，不重新请求）
      one-verified      只返回 1 条能核实的摘录（另 4 条是编造的），重新请求还是这样（ER48）
      summary-bad       分段汇总时改写了一条摘录（ER47）；只对汇总请求起作用，其它请求正常
+     summary-truncated 分段汇总时照抄的是输入里截短到 200 字的摘录（W07 的缺陷：以前误判成不合格，v0.3 起算一致、用完整原文）
+     gaps-empty        找缺口时一条也不返回（P15 ④ 的空结果）
+     topics-few        出选题时只返回 1 个合格的候选（P18）
+     irrelevant        归类时把最后一篇标成「不相关」（P25）
+   归类、合并、找缺口、出选题这四类请求（phase 是 group、merge、gap、topic）：超时、报错、网络断开、限流、拒答、返回空、格式读不出来、缺项、
+   编造引用、清单外的编号、繁体中文这些场景都照常起作用；正常返回的内容从输入来（mock-analysis.js）。
+   场景还可以按请求种类设：config.byPhase = { gap: "timeout" }，按篇设置以后、全局以前生效（测试条的第二个下拉框）。
    v0.2（第二段）：rate_limit、invalid-fabricated、one-verified 在汇总那一次按汇总的规矩返回（以前会变成整张「文中未找到」）。 */
 
 import { OUTCOME, ModelError } from "./model.js";
 import { unmarkPages } from "./card-prompt.js";
 import { CARD_ITEMS, NOT_FOUND, INVALID } from "./card-parse.js";
+import { mockAnalysis, ANALYSIS_PHASES, EXTRA_SCENARIOS } from "./mock-analysis.js";
 
 export const SCENARIOS = Object.freeze({
   OK: "ok", TIMEOUT: "timeout", ERROR: "error", NETWORK: "network", RATE_LIMIT: "rate_limit", QUOTA: "quota",
   REFUSE: "refuse", EMPTY: "empty", INVALID_FORMAT: "invalid-format", INVALID_MISSING: "invalid-missing", INVALID_PAGE: "invalid-page",
   INVALID_LANGUAGE: "invalid-language", INVALID_FABRICATED: "invalid-fabricated", INVALID_REF: "invalid-ref",
-  BAD_KEY: "bad_key", NO_BALANCE: "no_balance", ONE_VERIFIED: "one-verified", SUMMARY_BAD: "summary-bad",
+  BAD_KEY: "bad_key", NO_BALANCE: "no_balance", ONE_VERIFIED: "one-verified", SUMMARY_BAD: "summary-bad", SUMMARY_TRUNCATED: "summary-truncated",
+  ...EXTRA_SCENARIOS,
 });
 const ALL = new Set(Object.values(SCENARIOS));
 
@@ -79,11 +88,12 @@ function pickSentence(text, i, max = 150) {
 }
 
 /* 文献文字太短（不到 5 句能用的）时，有的项写「文中未找到」 */
-function honestItems(pages) {
+function honestItems(pages, max = 150) {
   return CARD_ITEMS.map((name, i) => {
     if (!pages.length) return { item: name, text: "（模拟）文献里没有可读的文字", quote: NOT_FOUND, page: null };
     const p = pages[Math.min(pages.length - 1, Math.round(i * (pages.length - 1) / 4))];
-    const quote = pickSentence(p.text, i);
+    /* max 大于一句时（W07 的缺陷那种长摘录）：直接取这一页开头的 max 个字符 */
+    const quote = max > 150 ? p.text.replace(/\s+/g, " ").trim().slice(0, max) : pickSentence(p.text, i, max);
     if (!quote) return { item: name, text: "（模拟）这一项文献里没有找到", quote: NOT_FOUND, page: null };
     return { item: name, text: "（模拟概括）" + name + "：" + "这一项是根据第 " + p.page + " 页的一句话概括的。", quote, page: p.page };
   });
@@ -124,6 +134,8 @@ function applyScenario(scenario, request, phase, state) {
       try { n = JSON.parse(request.messages?.[1]?.content).length; } catch { n = 0; }
       return JSON.stringify({ translations: Array.from({ length: n }, (_, i) => "（模拟翻译）这是第 " + (i + 1) + " 句英文摘录的中文翻译。") });
     }
+    if (phase === "card" && scenario === SCENARIOS.SUMMARY_TRUNCATED) return JSON.stringify({ items: honestItems(pages, 400) });
+    if (ANALYSIS_PHASES.has(phase)) return mockAnalysis(phase, request, scenario);
     return honest;
   };
   switch (scenario) {
@@ -140,6 +152,7 @@ function applyScenario(scenario, request, phase, state) {
     case SCENARIOS.EMPTY: return { content: "", outcome: OUTCOME.EMPTY };
     default: break;
   }
+  if (ANALYSIS_PHASES.has(phase) && [SCENARIOS.INVALID_REF, SCENARIOS.INVALID_MISSING, SCENARIOS.INVALID_PAGE, SCENARIOS.INVALID_LANGUAGE, SCENARIOS.INVALID_FABRICATED, SCENARIOS.ONE_VERIFIED].includes(scenario)) return { content: normal(), outcome: OUTCOME.INVALID };
   if (scenario === SCENARIOS.INVALID_FORMAT) return { content: "以下是这篇文献的要点卡片：\n1. 研究问题：人工智能对就业的影响。\n2. 数据：……（不是 JSON）", outcome: OUTCOME.INVALID };
   if (scenario === SCENARIOS.INVALID_REF) {
     const items = honestItems(pages).map((it, i) => ({ ...it, ref: i === 0 ? "W99 清单外的文献.pdf" : request.meta?.name }));
@@ -163,6 +176,12 @@ function applyScenario(scenario, request, phase, state) {
     });
     return { content: JSON.stringify({ items }), outcome: OUTCOME.INVALID };
   }
+  if (phase === "summary" && scenario === SCENARIOS.SUMMARY_TRUNCATED) {
+    /* 照抄输入里截短的摘录（输入本来就是截到 200 字的），程序要把它算成一致 */
+    let items = summaryItems(parseSummaryInput(request.messages?.[1]?.content));
+    items = items.map(it => (it.page != null ? { ...it, quote: String(it.quote).slice(0, 200) } : it));
+    return { content: JSON.stringify({ items }), outcome: OUTCOME.OK };
+  }
   if (phase === "summary" && scenario === SCENARIOS.SUMMARY_BAD) {
     let items = summaryItems(parseSummaryInput(request.messages?.[1]?.content));
     if (items.some(it => it.page != null)) items = items.map((it, i) => (i === 0 && it.page != null ? { ...it, quote: it.quote + "（汇总时被改写了）" } : it));
@@ -178,6 +197,8 @@ function resolveScenario(config, request) {
   const hit = Object.keys(byName).find(k => nameMatches(name, k));
   if (hit) return byName[hit];
   if (meta.docId && config.byId && config.byId[meta.docId]) return config.byId[meta.docId];
+  /* 按请求的种类设（归类、缺口、选题各自的场景） */
+  if (config.byPhase && meta.phase && meta.phase !== "card" && config.byPhase[meta.phase] && ALL.has(config.byPhase[meta.phase])) return config.byPhase[meta.phase];
   const g = config.scenario;
   if (typeof g === "function") { const r = g(request); if (ALL.has(r)) return r; }
   else if (ALL.has(g)) return g;
