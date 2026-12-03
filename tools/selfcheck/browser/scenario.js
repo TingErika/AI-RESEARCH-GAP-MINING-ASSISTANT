@@ -5,7 +5,8 @@
    限流和网络断开时顶部的说明、自动降并发，每种模拟场景至少触发一次。
    K 段（v0.5，第 2 步「接真厂商」，2026-12-02）普通模式：DeepSeek 可选并默认选中、文字模型可以选、单价表和时段表、「还没有 Key？」的
    DeepSeek 链接和预计花费、没有 Key 时「测试连接」不可点；这一段把页面的 fetch 换成假函数，不发真实网络请求。A 段的说明文字跟着改了。
-   N 段（v0.7，第 4 步「归类、缺口、选题」，2026-12-03）测试模式：从第 3 步处理完走到第 6 步出选题——归类确认、每条缺口 2 篇以上支撑、选题数量和 7 项、
+   N 段（v0.8，第 4 步「归类、缺口、选题」，2026-12-03）测试模式：从第 3 步处理完走到第 6 步出选题——归类确认、每条缺口 2 篇以上支撑、选题数量和 7 项、
+   F-03 回归在 finished 刚出现时记录 DOM disabled 和事件计数，只 jsClick 一次进入确认，不用 clickUntil 重试。
    查看原文（文件、页码和标亮都核对）、改了归类只重算后半段、疑似同一版本的标记、上传屏只能查看、各种出错场景各一次、「AI 生成」标识；
    生成中和重算中的按钮都取真实中间状态，不用恒真断言；另走一遍低证据提示和不相关文献恢复。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
@@ -935,8 +936,13 @@ export async function run(page, env) {
     await upload(page, samples, ["N06", "A3", "N26"]);
     await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
     const lowRun = await watchRun(page, r => r.status === "finished" || r.status === "stopped", 90000);
+    await page.eval("window.__f03DevClicks=0; document.querySelector('#btnNext').addEventListener('click', function(){ window.__f03DevClicks++; }); 1");
+    const nextAtFinish = await page.eval("(function(){ var r=window.fgm.getRun(),s=window.fgm.getState(),b=document.querySelector('#btnNext'); return { step:s.step,maxStep:s.maxStep,runStatus:r.status,canGoNext:r.canGoNext,disabled:b.disabled,clickEvents:window.__f03DevClicks }; })()");
+    const clickedOnce = await page.jsClick("#btnNext");
+    const afterOne = await page.eval("(function(){ var s=window.fgm.getState(); return { step:s.step,maxStep:s.maxStep,clickEvents:window.__f03DevClicks,disabled:document.querySelector('#btnNext').disabled }; })()");
     const lowGrouped = await page.waitFor("window.fgm.getAnalysis().grouping.status === 'done'", 60000, 150);
-    await clickUntil(page, "#btnNext", "window.fgm.getState().step === 4", 2, 5000);
+    check("F-03 回归：finished 与 DOM 同时可点；只调用一次 jsClick 就产生 1 次事件并进入确认，不重试、不延时", nextAtFinish.runStatus === "finished" && nextAtFinish.canGoNext === true && nextAtFinish.disabled === false && nextAtFinish.clickEvents === 0 && clickedOnce === true && afterOne.clickEvents === 1 && afterOne.step === 4 && afterOne.maxStep === 4, "点击前 " + JSON.stringify(nextAtFinish) + "；点击后 " + JSON.stringify(afterOne));
+    if (afterOne.step !== 4) throw new Error("F-03 回归：单次点击仍未进入确认");
     await page.wait(300);
     const aLow = await page.eval("window.fgm.getAnalysis()");
     const lowText = await text(page, "#step4");

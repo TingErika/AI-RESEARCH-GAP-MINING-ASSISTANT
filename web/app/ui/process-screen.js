@@ -5,7 +5,8 @@
    ⑦提醒语 ⑧处理结束后的实际用量和费用。另外：「AI 生成」标识、页面顶部的说明（限流、网络断开、自动停止的原因）、
    「停止处理」「继续处理」、停止后改过 Key 或模型的确认（P2）、「处理新增的 N 篇」（P32）、「查看原文」。
    卡片、失败、等待的 HTML 在 card-view.js。
-   v0.2（第 4 步）：清单或处理状态变了，通知归类那边的流程对一遍文献（ctx.syncAnalysis）。 */
+   v0.2（第 4 步）：清单或处理状态变了，通知归类那边的流程对一遍文献（ctx.syncAnalysis）。
+   v0.3（2026-12-03）：finished 事件的监听器同步刷新页脚，消除流程可继续但 DOM 仍 disabled 的时间窗。 */
 
 import { escapeHtml as esc, formatTokens, formatDuration } from "../core/util.js";
 import { READ_STATUS } from "../core/pdf-text.js";
@@ -190,6 +191,7 @@ export function createProcessScreen(ctx, { pipeline: p, model }) {
       else if (e.type === "finished") { S.finished = true; ctx.save(); }
     }
     if (ctx.syncAnalysis && ["finished", "settled", "done", "fail", "exclude"].includes(e.type)) ctx.syncAnalysis();
+    if (e.type === "finished") frame.renderFoot();
     dirty();
   });
 
