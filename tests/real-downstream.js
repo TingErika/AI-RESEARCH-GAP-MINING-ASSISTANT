@@ -1,4 +1,4 @@
-/* v0.3（2026-12-04）：对 step7-v0.4 逐部分初稿复测同一真实候选；记录 sectionIndex、逐部分校验与部分失败，独立保存 v0.3 证据。 */
+/* v0.4（2026-12-04）：对 step7-v0.5 逐段初稿复测同一真实候选；记录 sectionIndex/paragraphIndex、段级断点和部分失败，独立保存 v0.4 证据。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { startServer, launch, PROJECT_DIR } from "./drive.js";
 import { readKeyFile, scrub } from "../tools/vendor-check/check.js";
 import { inspectDocx } from "./step6-docx-check.js";
 
-const OUT = path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.3");
+const OUT = path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.4");
 const SOURCE = path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.2", "run-01", "summary.json");
 const HISTORY = [
   path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.1", "summary.json"),
@@ -15,6 +15,7 @@ const HISTORY = [
   path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.2", "run-02", "summary.json"),
   path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.1", "summary.json"),
   path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.2", "summary.json"),
+  path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.3", "summary.json"),
 ];
 const TOTAL_LIMIT = 0.8;
 const PRIOR_SPENT = HISTORY.reduce((sum, file) => sum + Number(JSON.parse(fs.readFileSync(file, "utf8")).actualUsage?.spentYuan || 0), 0);
@@ -24,8 +25,13 @@ const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 function summarizeDraftParts(state) {
   return (state.draftParts || []).map(part => {
     const sectionIndex = (state.outline?.sections || []).findIndex(x => x.id === part.id), expected = state.outline?.sections?.[sectionIndex];
-    const paragraphs = part.paragraphs || [], sentences = paragraphs.flatMap(p => p.sentences || []), counts = paragraphs.map(p => Array.from((p.sentences || []).map(s => s.text).join("")).length);
-    return { sectionIndex, id: part.id, name: part.name, paragraphs: paragraphs.length, paragraphCharacters: counts, characterRange: counts.length ? { min: Math.min(...counts), max: Math.max(...counts) } : null, sentences: sentences.length, citations: sentences.filter(s => s.citation).length, unverified: sentences.filter(s => !s.verified).length, matchesOutline: !!expected && part.name === expected.name && paragraphs.length === expected.paragraphs.length && paragraphs.every((p, i) => p.id === expected.paragraphs[i].id), lengthsValid: counts.every(n => n >= 200 && n <= 400), minimumCitations: sentences.length >= 3 };
+    const paragraphs = part.paragraphs || [];
+    const details = paragraphs.map((p, paragraphIndex) => {
+      const sentences = p.sentences || [], characters = Array.from(sentences.map(s => s.text).join("")).length, wanted = expected?.paragraphs?.[paragraphIndex];
+      return { sectionIndex, paragraphIndex, id: p.id, characters, sentences: sentences.length, citations: sentences.filter(s => s.citation).length, unverified: sentences.filter(s => !s.verified).length, matchesOutline: !!wanted && p.id === wanted.id, lengthValid: characters >= 200 && characters <= 400, referencesValid: sentences.length > 0 && sentences.every(s => s.text && ((s.verified && s.citation?.doc && s.citation?.quote) || (!s.verified && s.citation === null))) };
+    });
+    const sentences = paragraphs.flatMap(p => p.sentences || []), counts = details.map(x => x.characters), complete = !!expected && paragraphs.length === expected.paragraphs.length;
+    return { sectionIndex, id: part.id, name: part.name, complete, paragraphs: paragraphs.length, paragraphCharacters: counts, paragraphDetails: details, characterRange: counts.length ? { min: Math.min(...counts), max: Math.max(...counts) } : null, sentences: sentences.length, citations: sentences.filter(s => s.citation).length, unverified: sentences.filter(s => !s.verified).length, matchesOutline: !!expected && paragraphs.length <= expected.paragraphs.length && details.every(x => x.matchesOutline), lengthsValid: details.every(x => x.lengthValid), referencesValid: details.every(x => x.referencesValid), minimumCitations: !!expected && (!complete || sentences.length >= 3) };
   });
 }
 
@@ -51,8 +57,10 @@ const METER_SOURCE = `(() => {
         if (at < 0) throw new Error('初稿请求没有JSON输入标记');
         const input = JSON.parse(content.slice(at + marker.length));
         rec.sectionIndex = Number.isInteger(input.sectionIndex) ? input.sectionIndex : null;
+        rec.paragraphIndex = Number.isInteger(input.paragraphIndex) ? input.paragraphIndex : null;
+        rec.paragraphId = input.paragraphId || input.paragraph?.id || null;
         rec.sectionName = input.section?.name || null;
-        rec.requestedParagraphIds = (input.section?.paragraphs || []).map(x => x.id);
+        rec.requestedParagraphIds = input.paragraph ? [input.paragraph.id] : (input.section?.paragraphs || []).map(x => x.id);
         rec.evidenceQuoteIds = (input.evidence || []).map(x => x.quote);
       } catch (e) { rec.sectionProtocolReadError = String(e?.message || e); }
     }
@@ -101,14 +109,14 @@ async function main() {
   if (!Array.isArray(topicList) || topicList.length !== 5) throw new Error("真实 run-01 候选不是已保存的 5 个完整对象");
   const topic = topicList[0], topicCompact = JSON.stringify(topic), topicPretty = JSON.stringify(topic, null, 2) + "\n";
   if (!topic?.id || !topic.title || !Array.isArray(topic.quotes) || !topic.quotes.length) throw new Error("真实候选缺 quotes 或必填字段");
-  const previousTopics = ["real-downstream-v0.1", "real-downstream-v0.2"].map(name => JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, "tests", "evidence", name, "selected-topic.json"), "utf8")));
+  const previousTopics = ["real-downstream-v0.1", "real-downstream-v0.2", "real-downstream-v0.3"].map(name => JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, "tests", "evidence", name, "selected-topic.json"), "utf8")));
   if (previousTopics.some(x => JSON.stringify(x) !== topicCompact)) throw new Error("本次候选与真实下游历史 c1 不一致");
   writeSafe(path.join(OUT, "selected-topic.json"), topicPretty);
   const result = {
-    version: "real-downstream-test-v0.3", startedAt: new Date().toISOString(), implementation: "eb6f47c69ccd10b19e49f693c0ea7171c541979a", implementationVersion: "step7-v0.4",
+    version: "real-downstream-test-v0.4", startedAt: new Date().toISOString(), implementation: "09508f4b35377470c9b805608c03dde5c782c7d0", implementationVersion: "step7-v0.5",
     scope: "真实下游核心流程：复用已保存真实 run-01 候选，直接调用产品 createDraft；不是第7屏UI，也不是同一次不中断完整E2E",
     sameUninterruptedE2E: false, actualSeventhScreenUI: false,
-    source: { file: "tests/evidence/real-e2e-v0.2/run-01/summary.json", sha256: sha256(sourceBytes), candidateIndex: 0, candidateId: topic.id, title: topic.title, compactSha256: sha256(topicCompact), quoteIds: topic.quotes.map(q => q.id), quoteVerified: topic.quotes.map(q => q.verified), sameAsRealDownstreamV01V02: true },
+    source: { file: "tests/evidence/real-e2e-v0.2/run-01/summary.json", sha256: sha256(sourceBytes), candidateIndex: 0, candidateId: topic.id, title: topic.title, compactSha256: sha256(topicCompact), quoteIds: topic.quotes.map(q => q.id), quoteVerified: topic.quotes.map(q => q.verified), sameAsRealDownstreamV01V02V03: true },
     budget: { priorSpentYuan: PRIOR_SPENT, runLimitYuan: LIMIT, totalLimitYuan: TOTAL_LIMIT }, stages: {}, outcome: "not-run",
   };
   let server = null, browser = null, p = null, cdp = null;
@@ -134,14 +142,14 @@ async function main() {
       const key=${JSON.stringify(key)}, topic=JSON.parse(${JSON.stringify(topicCompact)}), sourceCompact=${JSON.stringify(topicCompact)};
       const model=createModel({provider:'deepseek',apiKey:()=>key});
       const flow=createDraft({model,hasKey:()=>!!key.trim(),getTopic:id=>id===topic.id?topic:null,getQuotes:()=>topic.quotes,prices:()=>priceTableFor('deepseek',model.model,{peak:isPeakTime('deepseek')})});
-      const events=[]; flow.on(e=>events.push({type:e.type,sectionIndex:Number.isInteger(e.sectionIndex)?e.sectionIndex:null,completed:e.completed??null,at:new Date().toISOString()}));
+      const events=[]; flow.on(e=>events.push({type:e.type,sectionIndex:Number.isInteger(e.sectionIndex)?e.sectionIndex:null,paragraphIndex:Number.isInteger(e.paragraphIndex)?e.paragraphIndex:null,completed:e.completed??null,at:new Date().toISOString()}));
       window.__realDownstream={flow,model,topic,sourceCompact,events};
       window.__realDownstreamMeter.stage='outline';
       const selectResult=flow.select(topic);
       return {selectResult,state:flow.snapshot(),topicUnchanged:JSON.stringify(topic)===sourceCompact,modelProvider:model.provider,modelName:model.model,appVersion:window.fgm.version};
     })()`);
     result.stages.select = { ...selected, driverStartedAt: new Date(outlineStarted).toISOString() };
-    if (!selected?.selectResult?.ok || !selected.topicUnchanged || selected.modelProvider !== "deepseek" || selected.appVersion !== "step7-v0.4") throw new Error("真实候选 select 未成功、候选被改变或被测页面版本不符");
+    if (!selected?.selectResult?.ok || !selected.topicUnchanged || selected.modelProvider !== "deepseek" || selected.appVersion !== "step7-v0.5") throw new Error("真实候选 select 未成功、候选被改变或被测页面版本不符");
     log("已原样 select 真实候选；只启动提纲请求");
     const outlined = await p.waitFor("['outline-ready','outline-failed'].includes(window.__realDownstream.flow.state().phase)", 900000);
     const outlineState = await p.eval("window.__realDownstream.flow.snapshot()");
@@ -160,20 +168,25 @@ async function main() {
     const writeResult = await p.eval("(async()=>window.__realDownstream.flow.write())()");
     const draftState = await p.eval("window.__realDownstream.flow.snapshot()");
     result.stages.draft = { elapsedMs: Date.now() - draftStarted, writeResult, state: draftState, usage: await p.eval("window.__realDownstream.flow.usageReport()") };
-    const parts = summarizeDraftParts(draftState), requestOrder = await p.eval("window.__realDownstreamMeter.requests.filter(x=>x.stage==='draft').map(x=>Number.isInteger(x.sectionIndex)?x.sectionIndex:null)");
-    const firstOccurrenceOrder = requestOrder.filter((x, i) => i === 0 || x !== requestOrder[i - 1]);
+    const parts = summarizeDraftParts(draftState), requestSteps = await p.eval("window.__realDownstreamMeter.requests.filter(x=>x.stage==='draft').map(x=>({sectionIndex:Number.isInteger(x.sectionIndex)?x.sectionIndex:null,paragraphIndex:Number.isInteger(x.paragraphIndex)?x.paragraphIndex:null,paragraphId:x.paragraphId||null}))");
+    const requestOrder = requestSteps.map(x => x.sectionIndex), firstOccurrenceOrder = requestOrder.filter((x, i) => i === 0 || x !== requestOrder[i - 1]);
+    const expectedSteps = draftState.outline.sections.flatMap((s, sectionIndex) => s.paragraphs.map((p, paragraphIndex) => `${sectionIndex}:${paragraphIndex}:${p.id}`));
+    const requestStepKeys = requestSteps.map(x => `${x.sectionIndex}:${x.paragraphIndex}:${x.paragraphId}`), paragraphChangeOrder = requestStepKeys.filter((x, i) => i === 0 || x !== requestStepKeys[i - 1]);
+    const sequenceValid = requestSteps.length > 0 && paragraphChangeOrder.every((x, i) => x === expectedSteps[i]);
+    const paragraphDoneOrder = await p.eval("window.__realDownstream.events.filter(x=>x.type==='draft-paragraph-done').map(x=>({sectionIndex:x.sectionIndex,paragraphIndex:x.paragraphIndex,key:x.sectionIndex+':'+x.paragraphIndex}))");
     const partDoneOrder = await p.eval("window.__realDownstream.events.filter(x=>x.type==='draft-part-done').map(x=>x.sectionIndex)");
-    const sequenceValid = requestOrder.length > 0 && requestOrder[0] === 0 && requestOrder.every((x, i) => Number.isInteger(x) && x >= 0 && x <= 2 && (i === 0 || (x === requestOrder[i - 1] || x === requestOrder[i - 1] + 1)));
-    const allPartsComplete = parts.length === 3 && partDoneOrder.length === 3 && partDoneOrder.every((x, i) => x === i) && draftState.draft?.sections?.length === 3 && draftState.draft.sections.every((x, i) => x.id === draftState.outline.sections[i].id);
-    result.partialResults = { completedParts: parts.length, parts };
-    result.stages.sectionProtocol = { requestOrder, firstOccurrenceOrder, partDoneOrder, sequenceValid, individualValidation: parts.every(x => x.matchesOutline && x.lengthsValid && x.minimumCitations), allPartsComplete, doneOnlyAfterComplete: draftState.phase !== "done" || allPartsComplete, failedWithPartialPreserved: draftState.phase !== "draft-failed" || (draftState.draft === null && parts.length === (draftState.draftParts || []).length) };
-    log(`初稿阶段：${draftState.phase}；已完成部分 ${parts.length}/3；请求sectionIndex ${JSON.stringify(requestOrder)}；未核实 ${draftState.draft?.unverifiedCount ?? "不适用"}`);
-    if (draftState.phase === "done" && (!allPartsComplete || !sequenceValid || !result.stages.sectionProtocol.individualValidation)) {
-      result.productFailure = { stage: "section-protocol", phase: draftState.phase, protocol: result.stages.sectionProtocol };
-      throw new Error("真实初稿 done 前的逐部分顺序或完整性校验异常，停止导出");
+    const completedParagraphs = parts.reduce((n, x) => n + x.paragraphs, 0), completedParts = parts.filter(x => x.complete).length;
+    const paragraphDoneValid = paragraphDoneOrder.length === completedParagraphs && paragraphDoneOrder.every((x, i) => x.key === expectedSteps[i]?.split(":").slice(0, 2).join(":"));
+    const allPartsComplete = completedParagraphs === expectedSteps.length && completedParts === 3 && partDoneOrder.length === 3 && partDoneOrder.every((x, i) => x === i) && paragraphDoneValid && draftState.draft?.sections?.length === 3 && draftState.draft.sections.every((x, i) => x.id === draftState.outline.sections[i].id && x.paragraphs.length === draftState.outline.sections[i].paragraphs.length);
+    result.partialResults = { completedParts, completedParagraphs, expectedParagraphs: expectedSteps.length, parts };
+    result.stages.sectionProtocol = { requestOrder, firstOccurrenceOrder, paragraphRequestOrder: requestSteps, paragraphChangeOrder, paragraphDoneOrder, partDoneOrder, sequenceValid, paragraphDoneValid, individualValidation: parts.every(x => x.matchesOutline && x.lengthsValid && x.referencesValid && x.minimumCitations), allPartsComplete, doneOnlyAfterComplete: draftState.phase !== "done" || allPartsComplete, failedWithPartialPreserved: draftState.phase !== "draft-failed" || (draftState.draft === null && completedParagraphs === (draftState.draftParts || []).reduce((n, x) => n + x.paragraphs.length, 0)) };
+    log(`初稿阶段：${draftState.phase}；已完成部分 ${completedParts}/3、段 ${completedParagraphs}/${expectedSteps.length}；逐段请求 ${JSON.stringify(paragraphChangeOrder)}；未核实 ${draftState.draft?.unverifiedCount ?? "不适用"}`);
+    if (draftState.phase === "done" && (!allPartsComplete || !sequenceValid || !paragraphDoneValid || !result.stages.sectionProtocol.individualValidation)) {
+      result.productFailure = { stage: "paragraph-protocol", phase: draftState.phase, protocol: result.stages.sectionProtocol };
+      throw new Error("真实初稿 done 前的逐段顺序或完整性校验异常，停止导出");
     }
     if (draftState.phase !== "done" || !draftState.draft) {
-      result.productFailure = { stage: "draft", phase: draftState.phase, fail: draftState.fail, writeResult, completedParts: parts };
+      result.productFailure = { stage: "draft", phase: draftState.phase, fail: draftState.fail, writeResult, completedParts: parts, completedParagraphs, lastRequest: requestSteps.at(-1) || null };
       throw new Error("真实初稿失败：" + safeText(draftState.fail?.message || writeResult?.reason || "见原始状态"));
     }
     writeSafe(path.join(OUT, "draft.json"), draftState.draft);
@@ -216,7 +229,7 @@ async function main() {
         noSimulation: draft.simulated === false && !generated.md.includes("（模拟"),
         paragraphLengths: paragraphs.every(p => { const n = Array.from(p.sentences.map(s => s.text).join("")).length; return n >= 200 && n <= 400; }),
         unverifiedCountMatches: sentences.filter(s => !s.citation).length === draft.unverifiedCount,
-        sectionOrder: result.stages.sectionProtocol.sequenceValid && JSON.stringify(result.stages.sectionProtocol.firstOccurrenceOrder) === "[0,1,2]" && JSON.stringify(result.stages.sectionProtocol.partDoneOrder) === "[0,1,2]",
+        sectionOrder: result.stages.sectionProtocol.sequenceValid && result.stages.sectionProtocol.paragraphDoneValid && JSON.stringify(result.stages.sectionProtocol.firstOccurrenceOrder) === "[0,1,2]" && JSON.stringify(result.stages.sectionProtocol.partDoneOrder) === "[0,1,2]",
         completeAfterAllParts: result.stages.sectionProtocol.allPartsComplete && result.stages.sectionProtocol.doneOnlyAfterComplete && result.stages.sectionProtocol.individualValidation,
       }, citationChecks,
     };
@@ -230,6 +243,7 @@ async function main() {
       paragraphCharacters: paragraphs.map(p => ({ id: p.id, characters: Array.from(p.sentences.map(s => s.text).join("")).length })),
       paragraphCharacterRange: paragraphs.length ? { min: Math.min(...paragraphs.map(p => Array.from(p.sentences.map(s => s.text).join("")).length)), max: Math.max(...paragraphs.map(p => Array.from(p.sentences.map(s => s.text).join("")).length)) } : null,
       sectionRequestOrder: result.stages.sectionProtocol.requestOrder, completedSectionIndexes: result.stages.sectionProtocol.partDoneOrder,
+      paragraphRequestOrder: result.stages.sectionProtocol.paragraphRequestOrder, paragraphDoneOrder: result.stages.sectionProtocol.paragraphDoneOrder,
       citationsBySection: draft.sections.map(s => ({ name: s.name, sentences: s.paragraphs.flatMap(p => p.sentences).length, verifiedCitations: s.paragraphs.flatMap(p => p.sentences).filter(x => x.citation).length, unverified: s.paragraphs.flatMap(p => p.sentences).filter(x => !x.verified).length, paragraphCharacters: s.paragraphs.map(p => Array.from(p.sentences.map(x => x.text).join("")).length) })),
     };
     result.outcome = Object.values(record.checks).every(Boolean) && browserDownloads.length === 2 ? "complete" : "partial";
