@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：独立 Test 第四组 TB401—TB406；全程模拟，不读密钥、不联网、不调用真实模型。 */
+/* v0.2（2026-12-04）：独立 Test 第四组；补 ER42 已有提纲/写作失败后清 Key。A 全程模拟，不读密钥、不联网。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -20,7 +20,7 @@ import { createExportCenter } from "../web/app/core/export.js";
 import { inspectDocx } from "./step6-docx-check.js";
 import { PROJECT_DIR } from "./drive.js";
 
-const OUT = path.join(PROJECT_DIR, "tests", "evidence", "step7-v0.1"); fs.mkdirSync(OUT, { recursive: true });
+const OUT = path.join(PROJECT_DIR, "tests", "evidence", "step7-v0.2"); fs.mkdirSync(OUT, { recursive: true });
 const FAKE_KEY = "sk-TESTSTEP7-NOT-REAL";
 const QUOTES = [
   { id: "Q1", docId: "a", key: "A1_甲_就业一_2025.pdf", page: 1, quote: "第一篇原文", verified: true },
@@ -326,4 +326,23 @@ test("S07-U30：题录与已出卡片文献的分析/参考文献边界保持独
   const search = searchHarness(0); await search.screen.search(); const before = search.S.files.length;
   search.binds.searchPick({ id: search.screen.snapshot().results[0].id }, { checked: true }); search.screen.addTitles();
   assert.equal(search.S.files.length, before + 1); assert.equal(search.S.files[0].status, READ_STATUS.TEXT); delete globalThis.document;
+});
+
+
+test("S07-U31：已有提纲后清 Key，canWrite 禁用、核心请求不增，恢复后提纲保留且可继续", async () => {
+  const x = draftSetup(); await outlineReady(x); const before = JSON.stringify(x.flow.state().outline), requests = x.model.calls.length;
+  x.config.hasKey = false;
+  assert.equal(x.flow.canWrite().ok, false); assert.match(x.flow.canWrite().reason, /^先回到设置那一步填好 Key$/);
+  assert.equal((await x.flow.write()).ok, false); assert.equal(x.model.calls.length, requests); assert.equal(JSON.stringify(x.flow.state().outline), before);
+  x.config.hasKey = true; assert.equal(x.flow.canWrite().ok, true); assert.equal(JSON.stringify(x.flow.state().outline), before);
+});
+
+test("S07-U32：写作失败后清 Key，canRetry/retry 均拒绝且不增发；恢复后重试不重复提纲", async () => {
+  const x = draftSetup({ byPhase: { draft: "error" } }); await outlineReady(x); await writeDone(x);
+  assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED);
+  const before = JSON.stringify(x.flow.state().outline), requests = x.model.calls.length; x.config.hasKey = false;
+  assert.equal(x.flow.canRetry().ok, false); assert.match(x.flow.canRetry().reason, /^先回到设置那一步填好 Key$/);
+  assert.equal(x.flow.retry().ok, false); assert.equal(x.model.calls.length, requests); assert.equal(JSON.stringify(x.flow.state().outline), before);
+  x.config.hasKey = true; x.config.byPhase.draft = ""; assert.equal(x.flow.canRetry().ok, true); x.flow.retry(); await x.clock.runAll(); await x.flow.whenIdle();
+  assert.equal(x.flow.state().phase, DRAFT_PHASE.DONE); assert.equal(x.model.calls.filter(c => c.phase === "outline").length, 1);
 });

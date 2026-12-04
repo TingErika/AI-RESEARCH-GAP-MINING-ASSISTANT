@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：独立 Test 第四组 Chrome/Edge；模型全程模拟，真实网络仅标准 OpenAlex 检索。 */
+/* v0.2（2026-12-04）：独立 Test 第四组 Chrome/Edge；补 ER42 两个清 Key 真实界面场景。A 全程模拟，不发真实模型请求。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { inspectDocx } from "./step6-docx-check.js";
 
 const args = Object.fromEntries(process.argv.slice(2).map(a => { const [k, v] = a.replace(/^--/, "").split("="); return [k, v ?? "1"]; }));
 const browsers = (args.browser || "both") === "both" ? ["chrome", "edge"] : String(args.browser).split(",");
-const port = Number(args.port) || 8172, OUT = path.join(PROJECT_DIR, "tests", "evidence", "step7-v0.1", args.label || "");
+const port = Number(args.port) || 8172, OUT = path.join(PROJECT_DIR, "tests", "evidence", "step7-v0.2", args.label || "");
 fs.mkdirSync(OUT, { recursive: true });
 const MOCK_URL = "?mock=1&mockRetryDelay=0.002&mockTimeout=0.5&mockConcurrency=2";
 const FAKE_KEY = "sk-TESTSTEP7BROWSER-NOT-REAL";
@@ -101,7 +101,7 @@ async function runBrowser(name) {
   try {
     if (!args["only-real"]) {
     await scenario("S07-B01", "AC15/20/48/71/72", "五篇标签笔记、筛选、JSON 备份导入、刷新、关闭重开、指纹与不相关", async () => {
-      await open(server.url + MOCK_URL); check(await p.eval("window.fgm.version") === "step7-v0.1", "被测版本为 step7-v0.1"); await mockTest(); await nav(2);
+      await open(server.url + MOCK_URL); check(await p.eval("window.fgm.version") === "step7-v0.2", "被测版本为 step7-v0.2"); await mockTest(); await nav(2);
       let files = await upload(data.files); await p.click("#btnLib");
       for (const [i, f] of files.entries()) {
         await openMark(f.id); await p.type(`input[data-live="markTags"][data-id="${f.id}"]`, i === 0 ? "重点, 单独" : "重点, 就业");
@@ -188,9 +188,18 @@ async function runBrowser(name) {
 
     await scenario("S07-B03", "AC14/39/41/63/64/69", "先提纲、编辑约束、失败重试、600 秒配套、正常初稿与十处回源", async () => {
       await nav(6); const candidates = (await analysis()).topicList; check(candidates.length >= 2, "四篇主线产生至少两个候选供改选测试", candidates.map(x => x.id));
+      const clearKey = async () => { await nav(1); await p.click('[data-act="keyClear"]'); await p.click('#modalBox [data-mact="1"]'); await wait("window.fgm.getState().settings.hasKey === false", 5000); };
+      const restoreKey = async () => { await nav(1); await p.type("#keyIn", FAKE_KEY); await wait("window.fgm.getState().settings.hasKey === true", 5000); };
       await setPhase("outline", "error"); await p.jsClick('#step6 [data-act="pickTopic"]');
       check(await wait("window.fgm.getDraft().phase === 'outline-failed'", 15000), "出提纲失败有中文原因和重试"); check((await p.text("#draftError")).includes("重试") && (await draft()).outline === null, "失败时不伪造提纲");
       await setPhase("outline", ""); await p.click('[data-act="draftRetry"]'); check(await wait("window.fgm.getDraft().phase === 'outline-ready'", 15000), "出提纲重试成功");
+      const readyOutline = JSON.stringify((await draft()).outline), readyCalls = (await p.eval("window.fgm.modelCalls()")).length;
+      await clearKey(); await nav(7);
+      check(await p.eval("document.querySelector('[data-act=\"draftWrite\"]').disabled") && (await p.text("#step7")).includes("先回到设置那一步填好 Key"), "已有提纲清 Key：写全文禁用并显示 ER42 原句");
+      check((await p.eval("window.fgm.modelCalls()")).length === readyCalls && JSON.stringify((await draft()).outline) === readyOutline, "已有提纲清 Key：核心请求不增且提纲不变");
+      await p.shot(`${name}-B03-no-key-outline.png`);
+      await restoreKey(); await nav(7);
+      check(await p.eval("!document.querySelector('[data-act=\"draftWrite\"]').disabled") && JSON.stringify((await draft()).outline) === readyOutline, "恢复 Key 后写全文恢复可点，原提纲保留");
       let d = await draft(), outline = d.outline;
       check(outline.sections.map(x => x.name).join("|") === "研究背景与意义|国内外研究现状|研究缺口与选题依据" && outline.sections.every(s => s.paragraphs.length === 2), "三部分固定、默认各两段");
       check((await p.text("#draftEstimate")).includes("1200 至 2400 字") && (await p.text("#draftEstimate")).includes("费用约") && (await p.text("#draftEstimate")).includes("分钟"), "确认前显示预计篇幅、费用和时间");
@@ -205,6 +214,13 @@ async function runBrowser(name) {
       const outlineCalls = (await p.eval("window.fgm.modelCalls()")).filter(x => x.phase === "outline").length;
       await setPhase("draft", "error"); await p.click('[data-act="draftWrite"]'); check(await wait("window.fgm.getDraft().phase === 'draft-failed'", 15000), "写初稿失败有提示且提纲保留");
       check((await p.text("#draftError")).includes("重试") && (await draft()).outline !== null && (await p.eval("window.fgm.modelCalls()")).filter(x => x.phase === "outline").length === outlineCalls, "失败重试前没有重复成功提纲");
+      const failedOutline = JSON.stringify((await draft()).outline), failedCalls = (await p.eval("window.fgm.modelCalls()")).length;
+      await clearKey(); await nav(7);
+      check(await p.eval("document.querySelector('[data-act=\"draftRetry\"]').disabled") && (await p.text("#draftError")).includes("先回到设置那一步填好 Key"), "写作失败清 Key：重试禁用并显示 ER42 原句");
+      check((await p.eval("window.fgm.modelCalls()")).length === failedCalls && JSON.stringify((await draft()).outline) === failedOutline && (await draft()).phase === "draft-failed", "写作失败清 Key：核心请求不增，失败状态和提纲均保留");
+      await p.shot(`${name}-B03-no-key-retry.png`);
+      await restoreKey(); await nav(7);
+      check(await p.eval("!document.querySelector('[data-act=\"draftRetry\"]').disabled") && JSON.stringify((await draft()).outline) === failedOutline, "恢复 Key 后重试可点，失败结果和提纲保留");
       await setPhase("draft", ""); await p.click('[data-act="draftRetry"]'); check(await wait("window.fgm.getDraft().phase === 'done'", 15000), "写初稿重试成功且不重复提纲");
       d = await draft(); outline = d.outline;
       check(d.draft.sections.length === 3 && d.draft.sections[0].paragraphs.every(x => x.id !== "s1-p2") && d.draft.unverifiedCount === 0, "初稿三段且不含已删除段，正常场景无未核实");
