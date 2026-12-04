@@ -1,4 +1,4 @@
-/* v0.2（2026-12-04）：独立 Test 第 6 步 Chrome/Edge；补 AC64 页面/下载双编号。真实 PDF、下载与原生 CDP；模型全部模拟。 */
+/* v0.3（2026-12-04）：独立 Test 第 6 步 Chrome/Edge；AC64 双编号，并兼容第四组已启用的提纲/初稿。真实 PDF、下载与原生 CDP；模型全部模拟。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { inspectDocx } from "./step6-docx-check.js";
 const args = Object.fromEntries(process.argv.slice(2).map(a => { const [k, v] = a.replace(/^--/, "").split("="); return [k, v ?? "1"]; }));
 const browsers = (args.browser || "both") === "both" ? ["chrome", "edge"] : String(args.browser).split(",");
 const port = Number(args.port) || 8162;
-const ROOT_OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.2");
+const ROOT_OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.3");
 const OUT = path.join(ROOT_OUT, args.label || "");
 fs.mkdirSync(OUT, { recursive: true });
 const FAKE_KEY = "sk-TESTSTEP6BROWSER-NOT-REAL";
@@ -164,7 +164,8 @@ async function runBrowser(name) {
   try {
     await p.waitForReady();
     await scenario("S06-B01", "AC11/12/27/38/44/61/70/73", "三篇含扫描件和英文文献的真实页面主线、评分、思路、八术语与导出入口", async () => {
-      check(await p.eval("window.fgm.version") === "step6-v0.2", "被测页面版本为 step6-v0.2");
+      const appVersion = await p.eval("window.fgm.version");
+      check(["step6-v0.2", "step7-v0.1"].includes(appVersion), "被测页面版本为 step6-v0.2 或第四组 step7-v0.1", appVersion);
       check(await p.eval("document.documentElement.lang") === "zh-CN", "页面声明简体中文");
       await termCheck("API Key");
       check(await p.eval("document.querySelector('#keyIn').type") === "password", "Key 默认掩码");
@@ -193,7 +194,10 @@ async function runBrowser(name) {
       check(gaps.every(g => g.supportCount >= 2 && g.N === 3) && gaps.every((g, i, a) => !i || a[i - 1].supportCount >= g.supportCount), "缺口依据篇数、N 和排序符合规则");
       await p.shot(`${name}-B01-step5.png`);
       await p.jsClick('#gapsExport [data-act="exportOnly"]'); check(await wait("window.fgm.getState().step === 7", 5000), "第 5 屏导出按钮到第 7 屏");
-      check(await p.visible("#reportPreview") && (await p.text("#step7")).includes("本步只提供导出，不生成提纲或初稿"), "第 7 屏是真实导出中心且未编造初稿");
+      const exportCenterCorrect = appVersion === "step7-v0.1"
+        ? await p.visible("#draftWork") && (await p.text("#step7")).includes("还没有选择候选选题")
+        : await p.visible("#reportPreview") && (await p.text("#step7")).includes("本步只提供导出，不生成提纲或初稿");
+      check(exportCenterCorrect, appVersion === "step7-v0.1" ? "第 7 屏为真实提纲/导出中心，未选题时不伪造初稿" : "第 7 屏是真实导出中心且未编造初稿");
       await nav(6); await termCheck("候选选题");
       const analysisSnapshot = await analysis(), topics = analysisSnapshot.topicList;
       const rows = await p.eval("[...document.querySelectorAll('#topicTable tbody tr')].map(r=>[...r.cells].map(c=>c.textContent.trim()))");
@@ -211,7 +215,10 @@ async function runBrowser(name) {
         check(c.valid && c.pageText.includes(expected) && c.pageText.includes(`第 ${c.page} 页`), `页面 ${c.ideaName} 同时含对应 Q 编号和文献编号`, { ...c, expected });
       }
       fs.writeFileSync(path.join(OUT, `${name}-page-ac64-citations.json`), JSON.stringify(pageCitationEvidence, null, 2));
-      check(await p.eval("[...document.querySelectorAll('[data-act=pickTopic]')].every(x=>x.disabled)"), "生成初稿按钮仍禁用并如实留待后续");
+      const pickRule = appVersion === "step7-v0.1"
+        ? await p.eval("[...document.querySelectorAll('[data-act=pickTopic]')].every(x=>!x.disabled)") && (await p.text("#step6")).includes("先出提纲，确认后才写全文")
+        : await p.eval("[...document.querySelectorAll('[data-act=pickTopic]')].every(x=>x.disabled)");
+      check(pickRule, appVersion === "step7-v0.1" ? "第四组选题按钮可用且明确先出提纲" : "生成初稿按钮仍禁用并如实留待后续");
       await p.shot(`${name}-B01-step6.png`); await p.shotRect("#step6 details.topic", `${name}-B01-ac64-citations.png`);
       await p.jsClick('#step6 [data-act="exportOnly"]'); check(await wait("window.fgm.getState().step === 7", 5000), "不选题从第 6 屏直接导出");
       await nav(5); await p.jsClick("#btnExportTop"); check(await wait("window.fgm.getState().step === 7", 5000), "顶部导出入口可用");
