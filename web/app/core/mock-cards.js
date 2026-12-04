@@ -1,4 +1,4 @@
-/* 卡片、分析、OCR 与参考文献的模拟接口（v0.5；TB120、TB201、TB305、P46）。只在 ?mock=1 使用，不发网络请求。
+/* 卡片、分析、OCR、题录与初稿的模拟接口（v0.6；TB120、TB201、TB305、TB405、TB406、P46）。只在 ?mock=1 使用，不发网络请求。
    和 model.js 的 createMockModel 同一套调用方式（chat(request) → { ok, content, usage, elapsedMs, model } 或抛 ModelError），
    不同的是：正常情况下返回的卡片，摘录真的取自这一篇文献在请求里读出的文字（每一页前面的【第 N 页】标记之后），页码也对，这样核实才过得去。
 
@@ -42,6 +42,7 @@ import { unmarkPages } from "./card-prompt.js";
 import { CARD_ITEMS, NOT_FOUND, INVALID } from "./card-parse.js";
 import { mockAnalysis, ANALYSIS_PHASES, EXTRA_SCENARIOS } from "./mock-analysis.js";
 import { mockReferences } from "./mock-references.js";
+import { mockOutline, mockDraft } from "./mock-draft.js";
 
 export const SCENARIOS = Object.freeze({
   OK: "ok", TIMEOUT: "timeout", ERROR: "error", NETWORK: "network", RATE_LIMIT: "rate_limit", QUOTA: "quota",
@@ -49,6 +50,7 @@ export const SCENARIOS = Object.freeze({
   INVALID_LANGUAGE: "invalid-language", INVALID_FABRICATED: "invalid-fabricated", INVALID_REF: "invalid-ref",
   BAD_KEY: "bad_key", NO_BALANCE: "no_balance", ONE_VERIFIED: "one-verified", SUMMARY_BAD: "summary-bad", SUMMARY_TRUNCATED: "summary-truncated",
   OCR_PAGE_FAIL: "ocr-page-fail", OCR_BLANK: "ocr-blank", OCR_WHOLE_FAIL: "ocr-whole-fail", OCR_TIMEOUT: "ocr-timeout", OCR_MIXED: "ocr-mixed",
+  DRAFT_Q_MISMATCH: "draft-q-mismatch", DRAFT_UNVERIFIED: "draft-unverified",
   ...EXTRA_SCENARIOS,
 });
 const ALL = new Set(Object.values(SCENARIOS));
@@ -137,6 +139,8 @@ function applyScenario(scenario, request, phase, state) {
   const normal = () => {
     if (phase === "ocr") return JSON.stringify({ text: mockOcrText(ocrPage) });
     if (phase === "references") return mockReferences(request);
+    if (phase === "outline") return mockOutline(request, scenario);
+    if (phase === "draft") return mockDraft(request, scenario);
     if (phase === "summary") return JSON.stringify({ items: summaryItems(parseSummaryInput(request.messages?.[1]?.content)) });
     if (phase === "translate") {
       let n = 0;
@@ -154,6 +158,7 @@ function applyScenario(scenario, request, phase, state) {
     if (scenario === SCENARIOS.OCR_MIXED && ocrPage === 3) fail(OUTCOME.ERROR, { status: 500, message: "模拟 OCR 单页报错" });
     if ((scenario === SCENARIOS.OCR_BLANK || scenario === SCENARIOS.OCR_MIXED) && ocrPage === 2) return { content: JSON.stringify({ text: "" }), outcome: OUTCOME.OK };
   } else if (String(scenario).startsWith("ocr-")) return { content: normal(), outcome: OUTCOME.OK };
+  if (["outline", "draft"].includes(phase) && [SCENARIOS.INVALID_REF, SCENARIOS.INVALID_MISSING].includes(scenario)) return { content: normal(), outcome: OUTCOME.INVALID };
   switch (scenario) {
     case SCENARIOS.TIMEOUT: return new Promise(() => {});
     case SCENARIOS.ERROR: fail(OUTCOME.ERROR, { status: 500, message: "模拟接口报错（HTTP 500）" });

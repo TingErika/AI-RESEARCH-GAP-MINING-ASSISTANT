@@ -1,4 +1,4 @@
-/* 文献进清单：04 的 P4 全部规则（非 PDF、篇数、重复、大小、文件夹、带密码、已损坏）。
+/* 文献进清单（v0.3；题录不占 PDF 上限）：04 的 P4 全部规则（非 PDF、篇数、重复、大小、文件夹、带密码、已损坏）。
    顺序：每个文件先读一遍字节算指纹 → 去掉内容重复的 → 按文件名排序，清单里放得下的进清单（最多 60 篇）→
    只对进清单的那些在本机解析（抽文字、判定读取状态），解析完一篇存一篇（文件字节、每页文字、状态进 IndexedDB）。 */
 
@@ -55,7 +55,7 @@ export function createIntake(ctx) {
       uniq.push({ name: x.name, size: x.size, file: x.file, sha256 });
     }
     uniq.sort(byName);
-    const room = Math.max(0, MAX_FILES - S.files.length);
+    const room = Math.max(0, MAX_FILES - S.files.filter(f => f.status !== READ_STATUS.TITLE_ONLY).length);
     const enter = uniq.slice(0, room), drop = uniq.slice(room);
     if (drop.length) frame.toast("一次最多 60 篇，有 " + drop.length + " 篇没有加入", "warn");
     if (dups > 0) frame.toast("有 " + dups + " 个文件重复，只算了一份", "warn");

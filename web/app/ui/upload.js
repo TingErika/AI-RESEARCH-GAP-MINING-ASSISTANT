@@ -1,4 +1,4 @@
-/* 第 2 步「上传」这一屏（v0.5；04 的 4.3、TB104 至 TB106、TB202、TB203、TB309）。
+/* 第 2 步「上传」与联网检索（v0.6；04 的 4.3、TB104 至 TB106、TB202、TB203、TB309、TB403、TB404）。
    缺口生成以后只能查看；费用和时间按当前勾选文献的实际页数估到候选选题，缺页数或单价时如实说明。 */
 
 import { escapeHtml as esc, formatSize } from "../core/util.js";
@@ -75,7 +75,7 @@ export function renderUpload(ctx) {
     if (checking) h += '<div class="progress" title="正在检查 ' + checking + ' 个文件"><i style="width:' + Math.round((files.length - checking) / files.length * 100) + '%"></i></div>';
     h += '<table><thead><tr><th>分析</th><th>文件名</th><th class="num">大小</th><th class="num">页数</th><th>读取状态</th></tr></thead><tbody>' + files.map(f => {
       const bad = f.status === READ_STATUS.LOCKED || f.status === READ_STATUS.BROKEN;
-      const canSee = f.status === READ_STATUS.TEXT || f.status === READ_STATUS.NEED_OCR;
+      const canSee = f.status === READ_STATUS.TEXT || f.status === READ_STATUS.NEED_OCR || f.status === READ_STATUS.TITLE_ONLY;
       /* 文件名显示不下时截断，鼠标放上去看全名（04 的 P4 第⑦条） */
       return '<tr' + (f.checked ? "" : ' class="excluded"') + ' data-file="' + esc(f.id) + '"><td class="center"><input type="checkbox" data-bind="chk" data-id="' + esc(f.id) + '"' + (f.checked ? " checked" : "") + (locked ? " disabled" : "") + ' aria-label="分析这篇"></td>' +
         '<td class="nm-cell" title="' + esc(f.name) + '">' + esc(f.name) + "</td>" + '<td class="num">' + formatSize(f.size) + '</td><td class="num">' + (f.checking ? '<span class="muted">—</span>' : (f.pageCount || "—")) + "</td>" +
@@ -109,6 +109,7 @@ export function renderUpload(ctx) {
     if (locked) h += '<div class="box gray" id="uploadLocked"><span class="small">' + esc(UPLOAD_LOCKED) + "</span></div>";
     else h += '<div class="box"><div class="row"><button type="button" class="primary" data-act="start"' + (ok ? "" : " disabled") + '>开始分析</button><span class="small muted">' + esc(hint) + "</span></div>" + (estimate.advice ? '<p class="small" id="costAdvice"><b>' + esc(estimate.advice) + "</b></p>" : "") + "</div>";
   }
+  if (ctx.searchScreen) h += ctx.searchScreen.render();
   return h;
 }
 

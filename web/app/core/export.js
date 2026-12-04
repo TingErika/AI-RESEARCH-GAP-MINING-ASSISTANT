@@ -1,7 +1,7 @@
-/* 导出中心的状态、真实文件字节与下载适配器。v0.1（TB303 至 TB306）。 */
+/* 导出中心的状态、真实文件字节与下载适配器。v0.2（TB303 至 TB306、TB406）。 */
 
 import { docxFromBlocks } from "./docx.js";
-import { buildReportData, reportBlocks, blocksToMarkdown } from "./report.js";
+import { buildReportData, reportBlocks, blocksToMarkdown, draftOnlyBlocks } from "./report.js";
 import { buildReferenceRequest, parseReferences, referenceBlocks } from "./references.js";
 import { mergeOcrDoc } from "./ocr.js";
 import { createRunner } from "./runner.js";
@@ -16,7 +16,7 @@ export async function browserDownload({ name, data, mime }) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-export function createExportCenter(ctx, { a, pipeline, download = browserDownload, retryDelaysMs, timeoutMs, now = () => new Date() } = {}) {
+export function createExportCenter(ctx, { a, pipeline, draftFlow = null, download = browserDownload, retryDelaysMs, timeoutMs, now = () => new Date() } = {}) {
   const S = ctx.S;
   const runner = createRunner({ concurrency: 1, retryDelaysMs, timeoutMs });
   let revision = 0, seq = 0, busy = "", lastKind = "report", error = "", references = [], referenceStatus = "idle", referenceError = "", referenceUsage = null;
@@ -28,7 +28,7 @@ export function createExportCenter(ctx, { a, pipeline, download = browserDownloa
   }
   function available() { return a.state().gaps !== null; }
   function shouldWarn() { return available() && !S.exported; }
-  function currentReport() { return buildReportData({ a, files: S.files, now: now() }); }
+  function currentReport() { return buildReportData({ a, files: S.files, now: now(), draft: draftFlow?.state().draft || null }); }
   function currentBlocks() { return reportBlocks(currentReport()); }
 
   async function deliver(files, mime) {
@@ -38,11 +38,13 @@ export function createExportCenter(ctx, { a, pipeline, download = browserDownloa
     if (busy) return { ok: false, reason: "正在导出，请稍等" };
     if (!available()) return { ok: false, reason: "还没有可导出的分析结果" };
     if (kind === "references" && !references.length) return { ok: false, needPreview: true, reason: "请先生成并核对参考文献预览" };
+    if (kind === "draft" && !draftFlow?.state().draft) return { ok: false, reason: "还没有可单独导出的初稿" };
     busy = kind; lastKind = kind; error = "";
     const atRevision = revision;
     try {
       let blocks, stem;
       if (kind === "references") { blocks = referenceBlocks(references); stem = "参考文献表"; }
+      else if (kind === "draft") { blocks = draftOnlyBlocks(draftFlow.state().draft); stem = "开题初稿"; }
       else { blocks = currentBlocks(); stem = "文献分析报告"; }
       const files = [
         { name: stem + ".docx", data: docxFromBlocks(blocks), mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
@@ -110,10 +112,11 @@ export function createExportCenter(ctx, { a, pipeline, download = browserDownloa
   }
 
   a.on(e => { if (["confirmed", "topic-done"].includes(e.type)) markDirty(); });
+  draftFlow?.on(e => { if (["selected", "outline-done", "outline-edited", "draft-done", "reset"].includes(e.type)) markDirty(); });
   return {
     open() { S.maxStep = Math.max(S.maxStep, 7); ctx.frame.go(7); },
     available, shouldWarn, currentReport, currentBlocks,
-    exportReport: () => run("report"), exportReferences: () => run("references"),
+    exportReport: () => run("report"), exportReferences: () => run("references"), exportDraft: () => run("draft"),
     retry: () => run(lastKind), generateReferences, editReference,
     topMessage() { return error ? '<b>导出没有成功。</b> <span class="small">' + String(error).replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c])) + '</span> <button type="button" class="tiny" data-act="exportRetry">重试</button>' : ""; },
     snapshot() { return { available: available(), exported: !!S.exported, exportedAt: S.exportedAt || 0, shouldWarn: shouldWarn(), busy, error, lastKind, referenceStatus, referenceError, referenceUsage, references: structuredClone(references) }; },

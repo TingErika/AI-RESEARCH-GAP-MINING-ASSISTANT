@@ -1,4 +1,4 @@
-/* 开发自测：报告数据、参考文献、下载状态与重算估算。v0.2（AC64 双编号）。全部模拟。 */
+/* 开发自测：报告、题录、初稿与下载状态。v0.3（AC64、TB406）。全部模拟。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildReportData, reportBlocks, blocksToMarkdown, blocksToHtml } from "../../web/app/core/report.js";
@@ -10,6 +10,8 @@ import { CARD_ITEMS, NOT_FOUND } from "../../web/app/core/card-parse.js";
 import { unzipStore } from "../../web/app/core/docx.js";
 import { flush, createFakeClock } from "./helpers.js";
 import { createAnalysis } from "../../web/app/core/analysis.js";
+import { draftOnlyBlocks } from "../../web/app/core/report.js";
+import { DRAFT_AI_NOTE, DRAFT_SCHOOL_NOTE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
 
 const cards = new Map();
 function cardFor(id, name, english = false) {
@@ -134,4 +136,20 @@ test("重算估算只含缺口/选题，缺单价诚实；金额按页面口径�
   assert.deepEqual(e.tokens, { input: [2000, 5600], output: [600, 1800] });
   assert.equal(e.cost.low, Math.round((input + output * 2) / 1e4) / 100);
   assert.equal(estimateRevision({ docs: 4, prices: null }).ok, false);
+});
+
+
+test("初稿并入总报告最后；单独导出只含初稿，DOCX/MD 保留双编号与固定提醒", async () => {
+  const x = exportSetup();
+  const draft = { sections: DRAFT_SECTIONS.map((name, i) => ({ id: "s" + (i + 1), name, paragraphs: [{ id: "s" + (i + 1) + "-p1", sentences: [{ text: "（模拟初稿）这一部分保留作者需要核对的正文。", verified: true, citation: { docId: "a", doc: "A1", quote: "Q1a", page: 1, text: "来自 A1 第 1 页。" } }] }] })) };
+  const data = buildReportData({ a: x.a, files: filesFor(x.a), draft, now: new Date("2026-12-04T00:00:00Z") });
+  const total = blocksToMarkdown(reportBlocks(data));
+  assert.ok(total.includes("七、开题初稿") && total.includes("Q1a") && total.includes(DRAFT_AI_NOTE) && total.includes(DRAFT_SCHOOL_NOTE));
+  const only = blocksToMarkdown(draftOnlyBlocks(draft));
+  assert.ok(only.includes("开题初稿") && only.includes("Q1a") && !only.includes("主题概览") && !only.includes("研究缺口清单"));
+  x.center = createExportCenter(x.ctx, { a: x.a, pipeline: { item: () => null }, draftFlow: { state: () => ({ draft }), on() {} }, download: async f => x.downloaded.push(f), retryDelaysMs: [0, 0, 0] });
+  const r = await x.center.exportDraft(); assert.equal(r.ok, true); assert.deepEqual(r.files, ["开题初稿.docx", "开题初稿.md"]);
+  const xml = new TextDecoder().decode(unzipStore(x.downloaded[0].data)["word/document.xml"]);
+  assert.ok(xml.includes("[Q1a] [A1]") && xml.includes(DRAFT_SCHOOL_NOTE) && !xml.includes("主题概览"));
+  assert.equal(new TextDecoder("utf-8").decode(x.downloaded[1].data), only);
 });

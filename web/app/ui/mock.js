@@ -1,4 +1,4 @@
-/* 测试专用的模拟接口（v0.6；04 的 P46、TB201、TB305）。网址带 ?mock=1 才启用。
+/* 测试专用的模拟接口（v0.7；04 的 P46、TB201、TB305、TB403、TB405、TB406）。网址带 ?mock=1 才启用。
    v0.3（第 2 步，2026-12-02）：「测试连接」的请求内容和中文说明搬到 core/connect.js，和真实厂商共用（请求形状一样、说明一样）。
    两部分：
    ①「测试连接」（第 1 步）：文字模型和看图模型各发一次很短的请求，哪一个失败就说明是哪一个（04 的 P41）。
@@ -35,7 +35,7 @@ export function mockConfigFromSearch(search) {
     const i = t.lastIndexOf(":");
     if (i < 0) continue;
     const kind = t.slice(0, i).trim(), sc = t.slice(i + 1).trim();
-    if (["group", "gap", "topic", "references"].includes(kind) && Object.values(SCENARIOS).includes(sc)) byPhase[kind] = sc;
+    if (["group", "gap", "topic", "references", "outline", "draft"].includes(kind) && Object.values(SCENARIOS).includes(sc)) byPhase[kind] = sc;
   }
   return { scenario: r.global, byName: r.byName, byId: r.byId, delayMs: r.delayMs, byPhase };
 }
@@ -78,7 +78,7 @@ export async function testConnection(kind) {
 /* ---------- 测试条上的卡片场景设置 ---------- */
 
 const filesText = cfg => Object.entries(cfg.byName || {}).map(([k, v]) => k + ":" + v).concat(Object.entries(cfg.byId || {}).map(([k, v]) => "id:" + k + ":" + v)).join(",");
-const PHASE_LABELS = { group: "归类", gap: "找缺口", topic: "出选题", references: "参考文献题录" };
+const PHASE_LABELS = { group: "归类", gap: "找缺口", topic: "出选题", references: "参考文献题录", outline: "出提纲", draft: "写初稿" };
 
 export function describeMockConfig(cfg, numbers = {}) {
   const parts = [];

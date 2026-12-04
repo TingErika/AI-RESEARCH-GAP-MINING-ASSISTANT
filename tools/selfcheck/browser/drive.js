@@ -1,4 +1,4 @@
-/* 用 DevTools 协议驱动无头 Chrome（v0.3：真实下载字节与原生 beforeunload 对话框）。
+/* 用 DevTools 协议驱动无头 Chrome（v0.5：真实下载含修改时间、原生对话框与输入显式聚焦）。
    用法见 run.js。这里提供：
      startServer(port)        启动 tools/serve.js，等它能连上，返回 { stop() }
      launch(opts)             启动 Chrome（临时配置目录），返回 browser 对象：
@@ -134,7 +134,7 @@ export async function launch({ port = 9500 + Math.floor(Math.random() * 400), wi
       return newPage("about:blank");
     },
     newPage,
-    downloads() { return fs.readdirSync(downloadDir).filter(n => !n.endsWith(".crdownload")).map(name => { const file = path.join(downloadDir, name); return { name, path: file, bytes: fs.readFileSync(file) }; }); },
+    downloads() { return fs.readdirSync(downloadDir).filter(n => !n.endsWith(".crdownload")).map(name => { const file = path.join(downloadDir, name); return { name, path: file, mtimeMs: fs.statSync(file).mtimeMs, bytes: fs.readFileSync(file) }; }); },
     async closePage(p) { try { await cur.client.send("Target.closeTarget", { targetId: p.targetId }); } catch { /* 已经关了 */ } p.close(); },
     kill,
     /* 强行结束以后，用同一个配置目录（同一份 localStorage 和 IndexedDB）再开一个，换一个调试端口。返回新的端口 */
@@ -219,6 +219,8 @@ function makePage(client, targetId, { width, height, shotsDir, downloadDir }) {
     /* 键入：先点进去，全选删掉，再一个字一个字插进去（触发 input 事件） */
     async type(sel, text) {
       await page.click(sel);
+      /* 点击只用于把控件带进可见区域；焦点必须由目标控件本身确认，不能用按键落到上一个输入框。 */
+      await page.eval("(function(){var el=document.querySelector(" + q(sel) + ");if(!el)throw new Error('找不到输入框：' + " + q(sel) + ");el.focus();return document.activeElement === el;})()");
       await client.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
       await client.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
       await client.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });

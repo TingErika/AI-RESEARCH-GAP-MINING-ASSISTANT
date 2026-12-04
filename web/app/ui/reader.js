@@ -1,4 +1,4 @@
-/* 原文栏（v0.4；04 的 4.9、TB115、TB201、TB205、TB308、P27、P9）。
+/* 原文栏（v0.5；04 的 4.9、TB115、TB201、TB205、TB308、TB404、P27、P9）。
    点「查看」展开，用 pdf.js 把那一页画出来（文件字节从 IndexedDB 里取）；
    上一页、下一页、放大成整屏、收起。
    给后面步骤用的函数：reader.open({ fileId, page, quote, verified })
@@ -9,6 +9,7 @@
 import { openPdfDocument, itemsToText, READ_STATUS } from "../core/pdf-text.js";
 import { locateQuote } from "../core/locate.js";
 import { escapeHtml as esc } from "../core/util.js";
+import { safeHttps } from "../core/openalex.js";
 import { $ } from "./frame.js";
 
 export function createReader(ctx) {
@@ -160,6 +161,14 @@ export function createReader(ctx) {
     $("readerNote").textContent = "";
     const view = $("pageView");
     if (!f) { view.innerHTML = msgBox("这篇文献不在清单里了。", ""); setNav(0, 0); return; }
+    if (f.status === READ_STATUS.TITLE_ONLY) {
+      view.innerHTML = msgBox("这篇只有题录，没有全文", "这里只显示检索得到的题录，不下载全文。");
+      setNav(0, 0);
+      const link = safeHttps(f.link), note = $("readerNote");
+      note.textContent = "这篇只有题录，没有全文。";
+      if (link) { const a = document.createElement("a"); a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = "打开安全题录链接"; note.appendChild(document.createTextNode(" ")); note.appendChild(a); }
+      return;
+    }
     if (f.status === READ_STATUS.LOCKED || f.status === READ_STATUS.BROKEN) {
       view.innerHTML = msgBox("这篇文献打不开。", f.why || "");
       setNav(0, 0);

@@ -1,4 +1,4 @@
-/* 浏览器自测的场景（v0.11，第 6 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+/* 浏览器自测的场景（v0.12，第 7 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { unzipStore } from "../../../web/app/core/docx.js";
+import { runStep7 } from "./step7.js";
 
 const READY = "window.fgm && window.fgm.ready";
 const st = page => page.eval("window.fgm.getState()");
@@ -994,7 +995,7 @@ export async function run(page, env) {
     check("第 6 步：每个候选选题 7 项齐全没有空项；支撑至少 2 篇文献、3 条已核实的摘录；对应 1 条缺口（TB114、AC10、AC61）", aN6.topicList.every(t => ["title", "question", "noveltyText", "valueText", "risks", "noveltyReason", "valueReason", "rankReason"].every(k => t[k]) && t.quotes.length >= 3 && new Set(t.docs).size - t.dupGroups.length >= 2 && t.gap && t.gap.id) && dts.length === 7 && ["题目", "要回答的研究问题", "对应的缺口", "新意在哪里", "价值在哪里", "支撑文献及原文摘录", "难点与风险"].every((x, i) => dts[i] === x), JSON.stringify(dts));
     check("第 6 步：对比表三项分数、总分、排序理由，旁边「AI 评分」和评分规则；「文献支撑」按 P17 由程序算（2 篇 3 条是 2 分），总分 = 35% + 35% + 30%（P17、AC38）", has(s6, "AI 评分") && has(s6, "有新意") && has(s6, "有价值") && has(s6, "文献支撑") && has(s6, "总分") && has(s6, "排序理由") && has(s6, "评分规则") && aN6.topicList.every(t => Math.abs(t.total - (t.novelty * 0.35 + t.value * 0.35 + t.support * 0.3)) < 0.051 && (t.support === 2 || t.docs.length - t.dupGroups.length >= 3)), JSON.stringify(aN6.topicList.map(t => [t.novelty, t.value, t.support, t.total])));
     check("第 6 步：研究思路提示三部分，各标「来自某篇文献的做法」（附出处和「查看原文」）或「AI 的推测」；有「选这个，生成初稿」（P22）", has(s6, "研究思路提示") && has(s6, "可能的数据或材料来源") && has(s6, "技术路线或研究设计") && has(s6, "主要难点") && has(s6, "来自某篇文献的做法") && has(s6, "AI 的推测") && has(s6, "出处：") && has(s6, "选这个，生成初稿") && (await page.eval("document.querySelectorAll('#step6 .ai-tag').length")) >= 3, "");
-    check("第 6 步：初稿按钮禁用并如实说明尚未提供；不选题也可从页脚直接去导出", await page.eval("document.querySelector('#step6 [data-act=\"pickTopic\"]').disabled") && has(s6, "提纲和初稿功能尚未提供") && (await st(page)).foot[2] === true && has((await st(page)).foot[3], "不选题"), (await st(page)).foot[3]);
+    check("第 6 步：初稿按钮可用并说明先出提纲；不选题也可从页脚直接去导出", !(await page.eval("document.querySelector('#step6 [data-act=\"pickTopic\"]').disabled")) && has(s6, "先出提纲") && (await st(page)).foot[2] === true && has((await st(page)).foot[3], "不选题"), (await st(page)).foot[3]);
     await page.shot("46-step6-topics.png");
     const clips6b = await page.clips("47-step6-topics", 1400);
     check("第 6 屏的长页面截图实际生成 " + clips6b.names.length + " 段（还要逐张看）", clips6b.full > 0 && clips6b.names.length === Math.ceil(clips6b.full / 1400) && clips6b.names.every(n => /^47-step6-topics-\d+\.png$/.test(n)), "页面高 " + clips6b.full + "；文件 " + clips6b.names.join("、"));
@@ -1129,7 +1130,7 @@ export async function run(page, env) {
       for (let i = 0; i < 30; i++) { if (page.dialogs().some(d => d.type === "beforeunload")) { await page.handleDialog(false); await page.wait(150); console.log("P 取消离开后 IndexedDB：" + JSON.stringify(await readSavedRunP())); return true; } await page.wait(100); }
       return false;
     };
-    check("第 6 步版本为 step6-v0.2", await page.eval("window.fgm.version === 'step6-v0.2'"));
+    check("第 7 步版本为 step7-v0.1", await page.eval("window.fgm.version === 'step7-v0.1'"));
     await resetToStep2(page); await clearPhasesP(); await setMock(page, { file: "", global: "", delay: "0" });
     await upload(page, samples, ["A3", "N06", "W01", "W07"]);
     await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
@@ -1161,7 +1162,7 @@ export async function run(page, env) {
     const ideaSourceP = await page.eval("(function(){ var item=Array.from(document.querySelectorAll('#step6 .topic .it')).find(function(el){return el.querySelector('b')?.textContent === " + JSON.stringify(ideaCitationP?.name || "") + " && el.textContent.includes('来自某篇文献的做法');}); var b=item && item.querySelector('[data-act=\"seeAnalysis\"]'); return item && b ? {found:b.dataset.id === " + JSON.stringify(ideaCitationP?.docId || "") + " && b.dataset.quote === " + JSON.stringify(ideaCitationP?.quote || "") + ",text:item.textContent} : {found:false,text:''}; })()");
     check("AC64：第 6 屏合法研究思路同时显示 Q 编号、文献编号和可回源按钮", !!ideaCitationP && ideaSourceP.found && has(ideaSourceP.text, "[" + ideaCitationP.id + "] [" + ideaCitationP.code + "]") && has(ideaSourceP.text, "第 " + ideaCitationP.page + " 页"), JSON.stringify({ expected: ideaCitationP, rendered: ideaSourceP }));
     await clickUntil(page, "#btnNext", "window.fgm.getState().step === 7", 2, 4000);
-    check("第 6 屏不选任何候选，页脚「直接去导出」真实进入第 7 屏；初稿按钮仍禁用", (await st(page)).step === 7 && await page.eval("document.querySelector('#step6').innerHTML === ''") && has(await text(page, "#step7"), "不生成提纲或初稿") && !has(await text(page, "#step7"), "初稿能否用于提交"), "");
+    check("第 6 屏不选任何候选可进入第 7 屏；未选题时不伪造初稿或初稿提醒", (await st(page)).step === 7 && await page.eval("document.querySelector('#step6').innerHTML === ''") && has(await text(page, "#step7"), "还没有选择候选选题") && !has(await text(page, "#step7"), "初稿能否用于提交"), "");
     const analysisP = await page.eval("window.fgm.getAnalysis()"), previewP = await text(page, "#step7");
     check("导出中心的报告预览与当前页面同源：主题、缺口、候选题目和证据表一致", has(previewP, analysisP.topics[0].name) && has(previewP, analysisP.gaps[0].text) && has(previewP, analysisP.topicList[0].title) && has(previewP, "证据表") && has(previewP, "英文翻译") && has(previewP, "含 AI 生成内容") && !!ideaCitationP && has(previewP, ideaTextP), JSON.stringify(ideaCitationP));
     await page.shot("64-export-center.png"); await page.shotRect("#reportPreview", "65-report-preview.png");
@@ -1252,6 +1253,9 @@ export async function run(page, env) {
     await clickUntil(page, "#btnExportTop", "window.fgm.getState().step === 7", 2, 5000);
     await clickUntil(page, '[data-act="exportReport"]', "window.fgm.getExport().exported && !window.fgm.getExport().busy", 2, 10000);
   }
+
+  /* ================= R. 第 7 步：管理、检索、提纲、初稿与完整导出 ================= */
+  page = await runStep7(page, { url, browser, samples, fixtures, check, st, text, has, resetToStep2, upload, setMock, waitRun, waitSaved });
 
   /* ================= K. 普通模式（不带 ?mock=1） ================= */
   /* v0.5（第 2 步）：普通模式下 DeepSeek 可以选、模型框可以选、单价表和「还没有 Key？」能看到。

@@ -1,4 +1,4 @@
-/* 页面框架（v0.7）：向导、真实导出入口、提示、抽屉、原文与事件绑定。
+/* 页面框架（v0.8）：向导、导出、文献管理、检索和初稿提示。
    布局、文字、按钮名照 05-原型/index.html。所有显示到页面上的文字都经过 escapeHtml。
    v0.4（2026-12-02，外观重做）：步骤条的编号和名字各包一层 span 给样式用（文字不变）；提示消息只是改了显示的位置（样式），行为不变。
    v0.5（第 4 步，2026-12-02）：第 4、5 屏「下一步」的规则交给归类、缺口、选题的流程定（ctx.analysis.footState）；没有接上时还是原来的几句；
@@ -14,7 +14,7 @@ export const $ = id => document.getElementById(id);
 export const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 export const escAttr = esc;
 
-const READONLY_OK = /^(nav|lib|drawerClose|see|seeQuote|seeAnalysis|seeDoc|exportTop|exportOnly|exportReport|exportReferences|exportRetry)$/;   /* 只能看的窗口还允许阅读和核对原文 */
+const READONLY_OK = /^(nav|lib|drawerClose|see|seeQuote|seeAnalysis|seeDoc|exportTop|exportOnly|exportReport|exportReferences|exportDraft|exportRetry|marksExport|markFilterApply|markFilterClear)$/;   /* 只能看的窗口还允许阅读和核对原文 */
 
 export function createFrame(ctx) {
   const { S } = ctx;
@@ -106,6 +106,8 @@ export function createFrame(ctx) {
       if (ctx.storageProblem) { frame.topMsg("<b>" + esc(ctx.storageProblem) + "</b>", "amber"); return; }
       const exportError = ctx.exportCenter?.topMessage();
       if (exportError) { frame.topMsg(exportError, "red"); return; }
+      const draftWarning = ctx.draftFlow?.topMessage();
+      if (draftWarning) { frame.topMsg("<b>" + esc(draftWarning) + "</b>", "amber"); return; }
       const run = ctx.process ? ctx.process.topMessage() : null;
       if (run) { frame.topMsg(run.html, run.cls); return; }
       frame.topMsg("");
@@ -127,12 +129,14 @@ export function createFrame(ctx) {
       let files = S.files;
       const tf = ctx.themeFilter && ctx.analysis ? ctx.analysis.effectiveTopics().find(t => t.id === ctx.themeFilter) : null;
       if (tf) files = files.filter(f => tf.docs.includes(f.id));
+      if (ctx.markFilter && ctx.marks) files = files.filter(f => ctx.marks.matches(f, ctx.markFilter));
       $("drawerCount").textContent = files.length ? "共 " + files.length + " 篇" + (ctx.checkingCount() ? "（" + ctx.checkingCount() + " 篇还在检查）" : "") : "";
-      if (!files.length) { $("drawerBody").innerHTML = '<p class="muted">清单是空的。回到「上传」添加 PDF。</p>'; return; }
-      $("drawerBody").innerHTML = '<table><thead><tr><th>文件名</th><th>读取状态</th><th>大小</th><th>页数</th><th>原文</th></tr></thead><tbody>' + files.map(f => {
+      const tools = ctx.marks ? ctx.marks.toolbar() : "";
+      if (!files.length) { $("drawerBody").innerHTML = tools + '<p class="muted">清单是空的，或当前标签筛选没有匹配的文献。</p>'; return; }
+      $("drawerBody").innerHTML = tools + '<table><thead><tr><th>文件名</th><th>读取状态</th><th>大小</th><th>页数</th><th>原文</th><th>标签与笔记</th></tr></thead><tbody>' + files.map(f => {
         const canSee = f.status === READ_STATUS.TEXT || f.status === READ_STATUS.NEED_OCR || f.status === READ_STATUS.TITLE_ONLY;
         return '<tr data-file="' + esc(f.id) + '"' + (f.checked ? "" : ' class="excluded"') + '><td class="nm-cell" title="' + esc(f.name) + '">' + esc(f.name) + "</td><td>" + stCell(f) + '</td><td class="num">' + esc(formatSize(f.size)) + '</td><td class="num">' + (f.checking ? '<span class="muted">—</span>' : f.pageCount || "—") + "</td><td>" +
-          (canSee ? '<button type="button" class="tiny" data-act="see" data-id="' + esc(f.id) + '">查看</button>' : '<span class="muted small">—</span>') + "</td></tr>";
+          (canSee ? '<button type="button" class="tiny" data-act="see" data-id="' + esc(f.id) + '">查看</button>' : '<span class="muted small">—</span>') + "</td><td>" + (ctx.marks ? ctx.marks.row(f) : "") + "</td></tr>";
       }).join("") + "</tbody></table>";
     },
 
@@ -181,13 +185,13 @@ export function createFrame(ctx) {
       const b = e.target.closest("[data-bind]");
       if (!b || b.disabled || !BIND[b.dataset.bind]) return;
       /* 只能看的窗口：勾选框、下拉框被点了一下，样子已经变了；按状态重画这一屏，恢复原样（ER43「不能改任何东西」） */
-      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); return; }
+      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); if ($("drawer").classList.contains("on")) frame.renderDrawer(); return; }
       BIND[b.dataset.bind](b.dataset, b);
     },
     onLive(e) {
       const b = e.target.closest("[data-live]");
       if (!b || b.disabled || !LIVE[b.dataset.live]) return;
-      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); return; }
+      if (S.readOnly) { frame.toast(READONLY_MSG, "err"); frame.renderStep(S.step); if ($("drawer").classList.contains("on")) frame.renderDrawer(); return; }
       LIVE[b.dataset.live](b.dataset, b);
     },
   };

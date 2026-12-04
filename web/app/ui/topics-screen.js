@@ -1,6 +1,6 @@
-/* 第 6 步「看选题」（v0.3；04 的 4.7、TB114、TB301、TB302、TB306、AC64）。
+/* 第 6 步「看选题」（v0.4；04 的 4.7、TB114、TB301、TB302、TB306、TB405、AC64）。
    页面上有什么：3 至 5 个候选选题按总分从高到低；对比表（三项分数、总分、排序理由，旁边「AI 评分」和评分规则）；每个选题的 7 项内容、研究思路提示
-   （「来自某篇文献的做法」附出处，或「AI 的推测」）；「查看原文」；「选这个，生成初稿」保留但禁用，第四组再实现。
+   （「来自某篇文献的做法」附出处，或「AI 的推测」）；「查看原文」；「选这个，生成初稿」先出提纲，确认后才写全文。
    合格的候选不足 3 个时写明原因和三个办法；一个也没有时指回步骤 5。 */
 
 import { escapeHtml as esc } from "../core/util.js";
@@ -52,13 +52,23 @@ export function createTopicsScreen(ctx, { a }) {
       h += '<details class="topic" id="topic-' + esc(t.id) + '"' + (i === 0 ? " open" : "") + '><summary>' + (i + 1) + ". " + esc(t.title) + ' <span class="small muted">总分 ' + t.total.toFixed(1) + "</span></summary>" +
         '<dl class="kv">' + dl.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + v + "</dd>").join("") + "</dl>";
       h += '<h4 style="margin:8px 0 4px">研究思路提示</h4><div class="row">' + aiTag(AI_TAG) + '<span class="small muted">标「' + esc(IDEA_FROM_DOC) + '」的附出处；标「' + esc(IDEA_AI) + '」的是模型的推测。</span></div>' + ideas.map(x => '<div class="it"><b>' + esc(x.name) + "</b>：" + esc(x.text) + " " + ideaTag(x.from) + (x.quote ? ' <span class="small">出处：[' + esc(x.quote.id) + '] ' + docLabel(x.quote.key) + " 第 " + esc(x.quote.page) + ' 页 <button type="button" class="tiny" data-act="seeAnalysis" data-id="' + esc(x.quote.docId) + '" data-page="' + esc(x.quote.page) + '" data-quote="' + esc(x.quote.quote) + '">查看原文</button></span>' : "") + "</div>").join("");
-      h += '<div class="row" style="margin-top:8px"><button type="button" class="primary" data-act="pickTopic" data-id="' + esc(t.id) + '" disabled>' + PICK_BUTTON + "</button><span class=\"small muted\">提纲和初稿功能尚未提供；本步可核对选题并直接导出报告。</span>" + (noKey ? '<span class="small muted">' + esc(ER42_NO_KEY) + "</span>" : "") + "</div></details>";
+      h += '<div class="row" style="margin-top:8px"><button type="button" class="primary" data-act="pickTopic" data-id="' + esc(t.id) + '"' + ((noKey || !ctx.draftFlow) ? " disabled" : "") + '>' + PICK_BUTTON + "</button><span class=\"small muted\">先出提纲，确认后才写全文；也可以只导出报告。</span>" + (noKey ? '<span class="small muted">' + esc(ER42_NO_KEY) + "</span>" : "") + "</div></details>";
     });
     h += '<div class="row"><button type="button" data-act="exportOnly">直接去导出</button></div>';
     return h;
   }
 
-  /* 初稿按钮保持禁用；导出动作由 frame 接往真实导出中心。 */
+  frame.act("pickTopic", ds => {
+    const topic = a.state().topics?.find(t => t.id === ds.id);
+    const start = confirm => {
+      const r = ctx.draftFlow?.select(topic, { confirm });
+      if (!r) return;
+      if (r.needConfirm) { frame.confirmBox(r.message, "确定", () => start(true), "改选选题以前请确认"); return; }
+      if (!r.ok) { frame.toast(r.reason, "warn"); return; }
+      S.maxStep = Math.max(S.maxStep, 7); frame.go(7);
+    };
+    start(false);
+  });
   a.on(e => { if (S.step === 6) dirty(); });
 
   return { render, refresh };

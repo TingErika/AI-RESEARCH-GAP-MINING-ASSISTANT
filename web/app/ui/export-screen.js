@@ -1,4 +1,4 @@
-/* 第 7 屏真实导出中心：报告预览、参考文献预览与两种格式下载。v0.1（TB303 至 TB306）。 */
+/* 第 7 屏提纲、初稿与导出中心。v0.2（TB303 至 TB306、TB405、TB406）。 */
 
 import { escapeHtml as esc } from "../core/util.js";
 import { blocksToHtml } from "../core/report.js";
@@ -10,10 +10,10 @@ export function createExportScreen(ctx, { center }) {
   function render() {
     let h = '<h1>7 初稿和导出</h1><p class="lead">不选题也可以直接导出。这里提供真实报告和参考文献文件。</p>';
     if (!center.available()) return h + '<div class="box gray">还没有可导出的分析结果。先回到「确认」生成缺口和候选选题。</div><button type="button" data-act="nav" data-n="4">回到确认</button>';
-    const st = center.snapshot();
-    h += '<div class="box blue"><b>本步只提供导出，不生成提纲或初稿。</b>提纲和初稿功能尚未提供；当前报告没有编造的开题初稿，也不显示只适用于初稿的提醒。</div>';
+    const st = center.snapshot(), hasDraft = !!ctx.draftFlow?.state().draft;
+    h += ctx.draftScreen.render();
     h += '<div class="box ' + (st.exported ? "green" : "amber") + '" id="exportStatus">' + (st.exported ? "当前结果已导出。" : "还有结果没有导出。") + (st.busy ? " 正在导出，请稍等。" : "") + '</div>';
-    h += '<section id="reportPreview"><h2 class="sub">报告预览 ' + aiTag(AI_TAG) + '</h2><p class="small muted">下面是即将写入 Word 和 Markdown 的同一份内容；模型文字按纯文本显示。</p><div class="row"><button type="button" class="primary" data-act="exportReport"' + (st.busy ? " disabled" : "") + '>导出报告（Word + Markdown）</button></div><details open><summary>展开/收起报告内容</summary><div class="report-preview">' + blocksToHtml(center.currentBlocks()) + '</div></details></section>';
+    h += '<section id="reportPreview"><h2 class="sub">报告预览 ' + aiTag(AI_TAG) + '</h2><p class="small muted">下面是即将写入 Word 和 Markdown 的同一份内容；模型文字按纯文本显示。</p><div class="row"><button type="button" class="primary" data-act="exportReport"' + (st.busy ? " disabled" : "") + '>导出报告（Word + Markdown）</button> <button type="button" data-act="exportDraft"' + ((!hasDraft || st.busy) ? " disabled" : "") + '>单独导出初稿（Word + Markdown）</button></div><details open><summary>展开/收起报告内容</summary><div class="report-preview">' + blocksToHtml(center.currentBlocks()) + '</div></details></section>';
     h += '<section id="referencesPreview"><h2 class="sub">参考文献表（GB/T 7714—2015）</h2><p class="small muted">从本次纳入且已出卡片文献的第一页读取；题名、作者、年份、来源可编辑，只影响导出文件，不改变分析结果。</p>';
     if (st.referenceError) h += '<div class="box red"><b>读取题录失败。</b>' + esc(st.referenceError) + ' 已有分析结果和已有题录都保留。</div>';
     h += '<div class="row"><button type="button" data-act="referencePreview"' + (st.referenceStatus === "running" || S.readOnly ? " disabled" : "") + '>' + (st.references.length ? "重新读取题录" : "生成参考文献预览") + '</button><button type="button" data-act="exportReferences"' + (!st.references.length || st.busy ? " disabled" : "") + '>导出参考文献（Word + Markdown）</button></div>';
@@ -31,6 +31,7 @@ export function createExportScreen(ctx, { center }) {
   }
   frame.act("exportReport", async () => toastResult(await center.exportReport(), "报告已导出 Word 和 Markdown"));
   frame.act("exportReferences", async () => toastResult(await center.exportReferences(), "参考文献已导出 Word 和 Markdown"));
+  frame.act("exportDraft", async () => toastResult(await center.exportDraft(), "初稿已单独导出 Word 和 Markdown"));
   frame.act("exportRetry", async () => toastResult(await center.retry(), "重试导出成功"));
   frame.act("referencePreview", async () => toastResult(await center.generateReferences(), "参考文献预览已生成，请核对"));
   frame.live("refField", (ds, el) => {

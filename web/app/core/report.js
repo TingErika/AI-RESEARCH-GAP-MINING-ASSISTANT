@@ -1,14 +1,15 @@
-/* 从当前分析状态生成唯一的报告数据，再渲染为安全 Markdown / 预览块。v0.2（TB303、TB304；AC64 研究思路 Q 编号）。 */
+/* 从当前分析状态生成唯一的报告数据，再渲染为安全 Markdown / 预览块。v0.3（TB303、TB304、TB406）。 */
 
 import { escapeHtml as esc } from "./util.js";
 import { codeOf, docKey, resolveIdeas } from "./analysis-prompt.js";
 import { CARD_ITEMS, NOT_FOUND } from "./card-parse.js";
+import { DRAFT_AI_NOTE, DRAFT_SCHOOL_NOTE } from "./draft.js";
 
 const text = v => String(v ?? "");
 const quoteStatus = q => q?.verified === false ? "未核实" : q?.verifyBy === "ocr" ? "已核实（识别文字）" : "已核实";
 const byCode = (a, b) => codeOf(a.name).localeCompare(codeOf(b.name), "zh-Hans-CN", { numeric: true });
 
-export function buildReportData({ a, files, now = new Date() }) {
+export function buildReportData({ a, files, now = new Date(), draft = null }) {
   const included = a.includedDocs().filter(d => d.card && !d.titleOnly).sort(byCode);
   const themes = a.effectiveTopics().map(t => {
     const docs = t.docs.filter(id => a.isIncluded(id) && !a.doc(id)?.titleOnly);
@@ -36,16 +37,38 @@ export function buildReportData({ a, files, now = new Date() }) {
   for (const g of a.state().gaps || []) for (const q of g.quotes || []) add(q);
   for (const t of topics) for (const q of t.quotes || []) add(q);
   for (const group of ideas) for (const idea of group.items) if (idea.quote) add(idea.quote);
+  for (const section of draft?.sections || []) for (const p of section.paragraphs || []) for (const sentence of p.sentences || []) if (sentence.citation) {
+    const c = sentence.citation, d = a.doc(c.docId);
+    add({ id: c.quote, docId: c.docId, key: d?.name || c.doc, page: c.page, quote: c.text, verified: true, verifyBy: "text" });
+  }
   return {
     generatedAt: now.toISOString(), N: a.state().N || included.length, themes, gaps: a.state().gaps || [], topics, ideas,
     files: (files || []).map(f => ({ id: f.id, name: f.name, status: f.status, pageCount: f.pageCount, included: !!a.isIncluded(f.id), hasCard: !!a.doc(f.id)?.card })),
-    evidence: [...evidence.values()], draft: null,
+    evidence: [...evidence.values()], draft,
   };
 }
 
 function evidenceFor(data, q) {
   const hit = data.evidence.find(e => e.quote === q.quote && e.page === q.page);
   return hit ? hit.id : (q.id || "");
+}
+
+function draftBodyBlocks(draft) {
+  const out = [];
+  for (const section of draft?.sections || []) {
+    out.push({ type: "h2", text: section.name });
+    for (const p of section.paragraphs || []) out.push({ type: "p", text: p.sentences.map(s => s.text + (s.citation ? " [" + s.citation.quote + "] [" + s.citation.doc + "]" : "【未核实】")).join(" ") });
+  }
+  return out;
+}
+
+export function draftOnlyBlocks(draft) {
+  return [
+    { type: "title", text: "开题初稿" },
+    { type: "p", text: "含 AI 生成内容" },
+    { type: "p", text: DRAFT_AI_NOTE + "；" + DRAFT_SCHOOL_NOTE },
+    ...draftBodyBlocks(draft),
+  ];
 }
 
 export function reportBlocks(data) {
@@ -92,7 +115,7 @@ export function reportBlocks(data) {
   b.push({ type: "table", rows: [["文件名", "读取状态", "页数", "是否纳入分析"], ...data.files.map(f => [f.name, f.status, f.pageCount, f.included ? "纳入" : "未纳入"])] });
   b.push({ type: "h1", text: "六、证据表" });
   b.push({ type: "table", rows: [["编号", "文件名", "页码", "摘录原文", "英文翻译（AI 翻译）", "核实状态"], ...data.evidence.map(e => [e.id, e.file, e.page, e.quote, e.translation, e.status])] });
-  if (data.draft) b.push({ type: "h1", text: "七、开题初稿" }, { type: "p", text: data.draft });
+  if (data.draft) b.push({ type: "h1", text: "七、开题初稿" }, { type: "p", text: DRAFT_AI_NOTE + "；" + DRAFT_SCHOOL_NOTE }, ...draftBodyBlocks(data.draft));
   return b;
 }
 function aName(data, id) { return data.files.find(f => f.id === id)?.name || id; }

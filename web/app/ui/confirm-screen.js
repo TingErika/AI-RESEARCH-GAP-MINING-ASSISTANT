@@ -1,4 +1,4 @@
-/* 第 4 步「确认」（v0.3）：归类把关、TB307 重算估算与本轮实际用量。
+/* 第 4 步「确认」（v0.4）：归类把关、重算与 P42 提纲/初稿清除确认。
    页面上有什么：按主题分组的文献清单（主题名称、篇数、代表文献、主要结论带出处），每篇一行：纳入勾选、文献、主题（可换、可新建）、要点卡片入口、提示
    （疑似同一研究的不同版本、因标记为不相关而没有纳入、能用的证据太少）；「我的研究方向」的填写框（选填，带说明和示例）；
    「确认，生成缺口」按钮和旁边的一句话；P39 的顶部提示（可以点「继续」）；「全部恢复纳入」。
@@ -147,6 +147,7 @@ export function createConfirmScreen(ctx, { a }) {
       const r = a.confirm({ confirm: true });
       if (r.needConfirm) { frame.confirmBox(r.message, "确定", () => a.confirm({ confirm: true }), "重新生成以前请确认"); return; }
       if (!r.ok) { frame.toast(r.reason, "warn"); return; }
+      ctx.draftFlow?.reset("确认内容已改，已有提纲和初稿已清除，请重新选择题");
       S.maxStep = Math.max(S.maxStep, 5);
       frame.go(5);
     };

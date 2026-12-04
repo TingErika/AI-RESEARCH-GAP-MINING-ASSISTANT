@@ -1,4 +1,4 @@
-/* 归类、缺口、选题的流程和状态（v0.4；新增 TB307 重算估算与本轮实际用量）。
+/* 归类、缺口、选题的流程和状态（v0.5；TB307、TB401 不相关标记协调）。
    只有核心逻辑，没有界面：页面按这里的接口画第 4、5、6 屏。
 
    createAnalysis({ model, clock?, retryDelaysMs?, maxRetries?, timeoutMs?, store?, prices?, now?, hasKey? }) 返回 a：
@@ -198,6 +198,7 @@ export function createAnalysis(options = {}) {
       /* 模型标了不相关的：默认剔除，标出原因（P25）；使用者勾回来就算纳入 */
       S.irrelevantMark = {};
       for (const id of irrelevant) { S.irrelevantMark[id] = true; if (S.include[id] === undefined) S.include[id] = false; }
+      for (const d of docList()) if (d.irrelevant) { S.irrelevantMark[d.id] = true; if (S.include[d.id] === undefined) S.include[d.id] = false; }
       emit("group-done", { topics: topics.length });
     } catch (e) {
       if (seq !== groupSeq) return S.grouping;
@@ -287,10 +288,12 @@ export function createAnalysis(options = {}) {
     setDocs(list) {
       const previous = docs;
       const before = docs.size;
-      docs = new Map((list || []).filter(d => d && d.id != null).map(d => [d.id, { id: d.id, name: d.name, card: d.card || null, titleOnly: !!d.titleOnly, excluded: !!d.excluded }]));
+      docs = new Map((list || []).filter(d => d && d.id != null).map(d => [d.id, { id: d.id, name: d.name, card: d.card || null, titleOnly: !!d.titleOnly, excluded: !!d.excluded, irrelevant: !!d.irrelevant }]));
       for (const [id, d] of docs) {
         const old = previous.get(id);
-        if (old && old.excluded === d.excluded) continue;
+        if (old && old.excluded === d.excluded && old.irrelevant === d.irrelevant) continue;
+        if (d.irrelevant && (!old || !old.irrelevant)) { S.irrelevantMark[id] = true; if (S.include[id] === undefined) S.include[id] = false; }
+        if (!d.irrelevant && old?.irrelevant) { delete S.irrelevantMark[id]; S.include[id] = true; }
         if (d.excluded) { if (old || S.include[id] === undefined) S.include[id] = false; }
         else if (old?.excluded && S.include[id] === false) delete S.include[id];
       }
@@ -334,9 +337,16 @@ export function createAnalysis(options = {}) {
       touch(); persist();
       return { ok: true };
     },
+    setIrrelevant(id, on) {
+      if (!docs.has(id)) return { ok: false, reason: "没有这一篇" };
+      if (on) { S.irrelevantMark[id] = true; S.include[id] = false; }
+      else { delete S.irrelevantMark[id]; S.include[id] = true; }
+      touch(); persist();
+      return { ok: true };
+    },
     restoreAll() {
       S.irrelevantMark = {};
-      for (const id of Object.keys(S.include)) if (S.include[id] === false) delete S.include[id];
+      for (const id of Object.keys(S.include)) if (S.include[id] === false) S.include[id] = true;
       touch(); persist();
       return { ok: true };
     },

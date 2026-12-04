@@ -1,5 +1,5 @@
-/* 样式（v0.4，2026-12-02：加第 4 至 6 步的几个 class，见文件末尾；v0.3 外观重做，开发角色）。照 05-原型搬来的骨架保留，所有 id、class 名一个没改、没删；
-   页面上的文字、按钮名、功能都没动。这一版定的：
+/* 样式（v0.5，2026-12-04：第四组管理、检索、提纲和初稿；v0.4，2026-12-02：加第 4 至 6 步的几个 class，见文件末尾；v0.3 外观重做，开发角色）。照 05-原型搬来的骨架和既有 id、class 名保留；
+   第 7 步新增管理、检索、提纲和初稿控件样式。基础视觉规则：
    - 配色：一个主色（深蓝 --blue）+ 7 级灰阶（--g0 白 到 --g700 深灰）+ 语义色各一套（成功绿、提醒琥珀、错误红、进行中蓝、AI 标识紫）；
      正文 --ink 对白底约 12:1，辅助文字 --mute 对白底约 6:1，都高于 4.5:1；
    - 字体：只用系统自带的字体（Segoe UI / 苹方 / 微软雅黑 / 思源黑体），不加载外部字体；字号分 5 档：页面标题 22、小节标题 17、正文 14、辅助 12.5、标签 12；正文行高 1.6；
@@ -304,3 +304,10 @@ details.topic[open]{box-shadow:0 1px 2px rgba(36,48,65,.04)}
 .drop.locked b{color:var(--ink)}
 h4{margin:12px 0 4px;font-size:14px;color:var(--ink)}
 @media (max-width:720px){dl.kv{grid-template-columns:1fr}}
+
+
+/* 第 7 步：文献管理、检索题录、提纲和初稿 */
+.marks-tools{border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:8px}.marks-tools label{display:inline-block;margin-right:8px}.marks-tools input{min-width:160px}.mark-editor{min-width:0}.mark-editor label{display:block;margin:6px 0}.mark-editor input[type=text],.mark-editor textarea{width:100%;box-sizing:border-box}.search-results{max-height:560px;overflow:auto}.search-item{border:1px solid var(--line);border-radius:6px;padding:12px;margin:8px 0}.search-item h3{font-size:15px;margin:6px 0}.outline-section,.draft-section{border-top:1px solid var(--line);margin-top:16px;padding-top:8px}.outline-para{border-left:3px solid var(--blue-line);padding:8px 12px;margin:8px 0}.outline-para select{max-width:180px}.draft-para{line-height:1.8;margin:12px 0}.citation{white-space:nowrap;margin:0 2px}.draft-section h3,.outline-section h3{font-size:16px}
+
+/* 六列管理清单在抽屉内分配完整宽度，不挤到视口外。 */
+#drawer table th:nth-child(1){width:26%}#drawer table th:nth-child(2){width:18%}#drawer table th:nth-child(3){width:8%}#drawer table th:nth-child(4){width:7%}#drawer table th:nth-child(5){width:9%}#drawer table th:nth-child(6){width:32%}

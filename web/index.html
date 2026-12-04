@@ -10,7 +10,7 @@
 <body>
 
 <!-- 测试条：只有网址带 ?mock=1 时显示（04 的 P46 测试专用的模拟接口），平时不出现 -->
-<!-- v0.5（第 6 步）：增加下载失败模拟、同一份证据清单的上一条/下一条 -->
+<!-- v0.6（第 7 步）：增加检索、提纲和初稿模拟场景 -->
 <div id="mockBar" class="hidden">
   <strong>测试模式</strong>
   <span>现在用的是模拟接口，不花 Key 的钱。</span>
@@ -58,10 +58,12 @@
       <option value="ocr-mixed">OCR 第 2 页空白、第 3 页失败（模拟）</option>
     </select>
   </label>
-  <label>归类/缺口/选题/题录 的场景
+  <label>归类/缺口/选题/题录/提纲/初稿 的场景
     <select id="mockPhaseKind">
       <option value="group">归类</option>
       <option value="references">参考文献题录</option>
+      <option value="outline">出提纲</option>
+      <option value="draft">写初稿</option>
       <option value="gap" selected>找缺口</option>
       <option value="topic">出选题</option>
     </select>
@@ -82,12 +84,17 @@
       <option value="gaps-empty">缺口一条也没有</option>
       <option value="topics-few">只出 1 个候选选题</option>
       <option value="irrelevant">标一篇不相关</option>
+      <option value="draft-q-mismatch">初稿 Q 不匹配（句子未核实）</option>
+      <option value="draft-unverified">初稿超过 3 句未核实</option>
     </select>
   </label>
   <label>按篇设置 <input type="text" id="mockFile" placeholder="N17:timeout,W05:refuse" size="24" spellcheck="false"></label>
   <label>每次请求延迟 <input type="number" id="mockDelay" min="0" step="100" placeholder="毫秒" size="6"></label>
   <label><input type="checkbox" id="mockStorage"> 模拟存储空间不够</label>
   <label><input type="checkbox" id="mockDownloadFail"> 模拟下一次下载失败</label>
+  <label>检索结果
+    <select id="mockSearch"><option value="normal">模拟 12 条</option><option value="empty">没有找到</option><option value="no-abstract">缺一条摘要</option><option value="network">断网</option><option value="rate_limit">429</option></select>
+  </label>
   <button type="button" id="mockReset">清空并重来</button>
   <span id="mockNote" class="small"></span>
 </div>
