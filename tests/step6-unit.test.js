@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：独立 Test 第 6 步，TB301 至 TB309；全部离线、模拟模型、假 Key。 */
+/* v0.2（2026-12-04）：独立 Test 第 6 步，TB301 至 TB309；补 AC64 合法来源双编号；全部离线、模拟模型、假 Key。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,7 +18,7 @@ import { ModelError } from "../web/app/core/model.js";
 import { inspectDocx, readZipIndependent, parseXmlIndependent, independentCrc32 } from "./step6-docx-check.js";
 import { PROJECT_DIR } from "./drive.js";
 
-const OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.1");
+const OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.2");
 fs.mkdirSync(OUT, { recursive: true });
 const FAKE_KEY = "sk-TESTSTEP6SECRET-NOT-REAL";
 const NAMES = ["A1_甲_第一研究_2023.pdf", "A2_乙_第二研究_2024.pdf", "W07_Doe_English_study_2022.pdf"];
@@ -27,7 +27,7 @@ async function until(fn, ms = 5000) { const t = Date.now(); while (Date.now() - 
 const baseTopic = (gapId, title, quoteIds, novelty, value) => ({
   gapId, title, question: "要回答的问题", noveltyText: "新意说明", valueText: "价值说明", risks: "难点与风险",
   novelty, value, noveltyReason: "新意理由", valueReason: "价值理由", rankReason: title + "的排序理由",
-  quoteIds, ideas: [{ name: IDEA_PARTS[0], text: "沿用文献数据", quoteId: quoteIds[0] }, { name: IDEA_PARTS[1], text: "补充问卷设计", quoteId: null }, { name: IDEA_PARTS[2], text: "处理代表性难点", quoteId: "Q999" }],
+  quoteIds, ideas: [{ name: IDEA_PARTS[0], text: title + "：沿用文献数据", quoteId: quoteIds[0] }, { name: IDEA_PARTS[1], text: "补充问卷设计", quoteId: null }, { name: IDEA_PARTS[2], text: "处理代表性难点", quoteId: "Q999" }],
 });
 function fixture() {
   const quotes = [
@@ -361,4 +361,23 @@ test("S06-U24：八个术语均有首现解释，术语 HTML 不注入属性", (
     assert.ok(html.includes(`data-term="${name}"`) && html.includes(explanation) && html.includes("texp"));
   }
   assert.ok(!term('x" onmouseover="bad').includes('onmouseover="bad" title'));
+});
+
+
+test("S06-U25：AC64 每处合法研究思路来源在报告块、Markdown、HTML 和 DOCX 同时带 Q 与文献编号", () => {
+  const { data } = reportFixture(), legal = data.ideas.flatMap(g => g.items).filter(x => x.from === "doc" && x.quote);
+  assert.ok(legal.length > 0, "必须有合法来源，不能空集合假通过");
+  const blocks = reportBlocks(data), md = blocksToMarkdown(blocks), html = blocksToHtml(blocks), doc = inspectDocx(docxFromBlocks(blocks));
+  const evidence = [];
+  for (const idea of legal) {
+    const q = idea.quote, docCode = q.key.split("_")[0], expected = `[${q.id}] [${docCode}]`;
+    const matching = blocks.filter(b => b.text?.includes(idea.text) && b.text.includes("来自某篇文献的做法"));
+    assert.equal(matching.length, 1, "按思路文字定位唯一报告条目：" + idea.name);
+    assert.ok(matching[0].text.includes(expected + ` 第 ${q.page} 页`), "报告块缺双编号或正确页码");
+    assert.ok(md.includes(markdownText(expected + ` 第 ${q.page} 页`)), "Markdown 缺对应 Q/文献编号");
+    assert.ok(html.includes(expected), "HTML 预览缺对应 Q/文献编号");
+    assert.ok(doc.text.includes(expected + ` 第 ${q.page} 页`), "DOCX 缺对应 Q/文献编号");
+    evidence.push({ idea: idea.name, quoteId: q.id, docCode, page: q.page, expected, ok: true });
+  }
+  fs.writeFileSync(path.join(OUT, "ac64-unit-citations.json"), JSON.stringify(evidence, null, 2));
 });

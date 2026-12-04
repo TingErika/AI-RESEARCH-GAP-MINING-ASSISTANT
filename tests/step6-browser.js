@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：独立 Test 第 6 步 Chrome/Edge。真实 PDF 渲染、真实下载与原生 CDP 对话框；模型全部模拟。 */
+/* v0.2（2026-12-04）：独立 Test 第 6 步 Chrome/Edge；补 AC64 页面/下载双编号。真实 PDF、下载与原生 CDP；模型全部模拟。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { inspectDocx } from "./step6-docx-check.js";
 const args = Object.fromEntries(process.argv.slice(2).map(a => { const [k, v] = a.replace(/^--/, "").split("="); return [k, v ?? "1"]; }));
 const browsers = (args.browser || "both") === "both" ? ["chrome", "edge"] : String(args.browser).split(",");
 const port = Number(args.port) || 8162;
-const ROOT_OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.1");
+const ROOT_OUT = path.join(PROJECT_DIR, "tests", "evidence", "step6-v0.2");
 const OUT = path.join(ROOT_OUT, args.label || "");
 fs.mkdirSync(OUT, { recursive: true });
 const FAKE_KEY = "sk-TESTSTEP6BROWSER-NOT-REAL";
@@ -142,11 +142,29 @@ async function runBrowser(name) {
     check(record.files.length === 2 && record.files.filter(x => x.docx).length === 1 && record.files.filter(x => x.docx).every(x => x.docx.entries.length === 5 && x.docx.xmlParts.length === 5 && x.docx.tables.every(t => t.columns > 0)), stem + "：下载 DOCX 独立 ZIP/CRC/XML/表格结构通过");
     return record;
   };
+  const legalCitationExpectations = snapshot => (snapshot.topicList || []).flatMap((t, topicIndex) => (t.ideas || []).flatMap((idea, ideaIndex) => {
+    if (!idea.quoteId) return [];
+    const q = (t.quotes || []).find(x => x.id === idea.quoteId);
+    return [{ topicIndex, ideaIndex, ideaName: idea.name, quoteId: idea.quoteId, valid: !!q && q.verified !== false, docCode: q ? q.key.split("_")[0] : "", page: q?.page ?? null, docId: q?.docId || null }];
+  }));
+  const checkDownloadedCitations = (record, snapshot) => {
+    const citations = legalCitationExpectations(snapshot), mdItem = record.files.find(x => x.saved.endsWith(".md")), docItem = record.files.find(x => x.saved.endsWith(".docx"));
+    check(citations.length > 0 && !!mdItem && !!docItem, record.stem + "：AC64 有合法来源且实际 MD/DOCX 均存在");
+    if (!mdItem || !docItem) return;
+    const md = fs.readFileSync(mdItem.saved, "utf8"), doc = inspectDocx(fs.readFileSync(docItem.saved)), evidence = [];
+    for (const c of citations) {
+      const raw = `[${c.quoteId}] [${c.docCode}]`, mdNeedle = `\\[${c.quoteId}\\] \\[${c.docCode}\\]`;
+      const mdOk = md.includes(mdNeedle), docOk = doc.text.includes(raw + ` 第 ${c.page} 页`);
+      check(c.valid && mdOk && docOk, `${record.stem}：${c.ideaName} 的实际 Markdown+DOCX 同时含 ${c.quoteId}/${c.docCode}`, { ...c, raw, mdNeedle, mdOk, docOk });
+      evidence.push({ ...c, raw, mdNeedle, mdOk, docOk, mdFile: mdItem.saved, docxFile: docItem.saved });
+    }
+    fs.writeFileSync(path.join(OUT, `${name}-${record.stem}-ac64-citations.json`), JSON.stringify(evidence, null, 2));
+  };
 
   try {
     await p.waitForReady();
     await scenario("S06-B01", "AC11/12/27/38/44/61/70/73", "三篇含扫描件和英文文献的真实页面主线、评分、思路、八术语与导出入口", async () => {
-      check(await p.eval("window.fgm.version") === "step6-v0.1", "被测页面版本为 step6-v0.1");
+      check(await p.eval("window.fgm.version") === "step6-v0.2", "被测页面版本为 step6-v0.2");
       check(await p.eval("document.documentElement.lang") === "zh-CN", "页面声明简体中文");
       await termCheck("API Key");
       check(await p.eval("document.querySelector('#keyIn').type") === "password", "Key 默认掩码");
@@ -177,7 +195,7 @@ async function runBrowser(name) {
       await p.jsClick('#gapsExport [data-act="exportOnly"]'); check(await wait("window.fgm.getState().step === 7", 5000), "第 5 屏导出按钮到第 7 屏");
       check(await p.visible("#reportPreview") && (await p.text("#step7")).includes("本步只提供导出，不生成提纲或初稿"), "第 7 屏是真实导出中心且未编造初稿");
       await nav(6); await termCheck("候选选题");
-      const topics = (await analysis()).topicList;
+      const analysisSnapshot = await analysis(), topics = analysisSnapshot.topicList;
       const rows = await p.eval("[...document.querySelectorAll('#topicTable tbody tr')].map(r=>[...r.cells].map(c=>c.textContent.trim()))");
       const expected = topics.map(t => [String(t.rank), t.title, String(t.novelty), String(t.value), String(t.support), t.total.toFixed(1), t.rankReason]);
       check(JSON.stringify(rows) === JSON.stringify(expected), "选题对比表与程序计算的三项分数/总分/理由逐项一致", { rows, expected });
@@ -186,8 +204,15 @@ async function runBrowser(name) {
       const ideaInfo = await p.eval("[...document.querySelectorAll('#step6 details.topic')].map(d=>({open:d.open,ideas:[...d.querySelectorAll(':scope > .it')].map(x=>({text:x.textContent,source:!!x.querySelector('.ai-tag.src'),button:!!x.querySelector('[data-act=seeAnalysis]')}))}))");
       check(ideaInfo.length === topics.length && ideaInfo.every(t => t.ideas.length === 3 && t.ideas.every(x => /来自某篇文献的做法|AI 的推测/.test(x.text))), "每个选题三部分研究思路及来源标识齐全", ideaInfo);
       check(ideaInfo.every(t => t.ideas.every(x => !x.source || x.button)), "每处文献思路都有可点击的已核实出处");
+      const legalCitations = legalCitationExpectations(analysisSnapshot), pageCitationEvidence = legalCitations.map(c => ({ ...c, pageText: ideaInfo[c.topicIndex]?.ideas[c.ideaIndex]?.text || "" }));
+      check(legalCitations.length > 0 && legalCitations.length === ideaInfo.flatMap(t => t.ideas).filter(x => x.source).length, "AC64 页面合法来源不是空集合，且与分析中的文献思路逐一对应");
+      for (const c of pageCitationEvidence) {
+        const expected = `[${c.quoteId}] [${c.docCode}]`;
+        check(c.valid && c.pageText.includes(expected) && c.pageText.includes(`第 ${c.page} 页`), `页面 ${c.ideaName} 同时含对应 Q 编号和文献编号`, { ...c, expected });
+      }
+      fs.writeFileSync(path.join(OUT, `${name}-page-ac64-citations.json`), JSON.stringify(pageCitationEvidence, null, 2));
       check(await p.eval("[...document.querySelectorAll('[data-act=pickTopic]')].every(x=>x.disabled)"), "生成初稿按钮仍禁用并如实留待后续");
-      await p.shot(`${name}-B01-step6.png`);
+      await p.shot(`${name}-B01-step6.png`); await p.shotRect("#step6 details.topic", `${name}-B01-ac64-citations.png`);
       await p.jsClick('#step6 [data-act="exportOnly"]'); check(await wait("window.fgm.getState().step === 7", 5000), "不选题从第 6 屏直接导出");
       await nav(5); await p.jsClick("#btnExportTop"); check(await wait("window.fgm.getState().step === 7", 5000), "顶部导出入口可用");
       check(await p.visible('#step7 [data-act="exportReport"]') && await p.visible('#step7 [data-act="referencePreview"]'), "第 7 屏报告和参考文献入口都可用");
@@ -210,6 +235,7 @@ async function runBrowser(name) {
       const currentAnalysis = await analysis(), previewText = await p.text("#reportPreview");
       const threeSpots = [currentAnalysis.gaps[0].text, currentAnalysis.topicList[0].title, currentAnalysis.topicList[0].rankReason];
       check(threeSpots.every(x => x && previewText.includes(x) && reportMd.includes(x)), "抽缺口、题目、排序理由三处：页面预览与实际 Markdown 一致", threeSpots);
+      checkDownloadedCitations(reportRecord, currentAnalysis);
       check(await waitPersisted(true), "导出状态和分析结果已实际写入 IndexedDB");
       const beforeDialogs = dialogEvents.length;
       const reloading = cdp.send("Page.reload", { ignoreCache: true });
@@ -282,7 +308,8 @@ async function runBrowser(name) {
       check((await state()).export.shouldWarn === true && (await state()).exported === false, "重算的新结果重新标未导出");
       await p.shot(`${name}-B04-recalc.png`); await p.shotRect("#recalcActual", `${name}-B04-recalc-actual.png`);
       await nativeCancel("重算后未导出关闭");
-      await nav(7); await downloadPair(() => p.click('[data-act="exportReport"]'), "report-recalculated", ["含 AI 生成内容", "六、证据表", "研究思路提示"]);
+      await nav(7); const recalculatedRecord = await downloadPair(() => p.click('[data-act="exportReport"]'), "report-recalculated", ["含 AI 生成内容", "六、证据表", "研究思路提示"]);
+      checkDownloadedCitations(recalculatedRecord, await analysis());
     });
 
     await scenario("S06-B05", "AC16/18/28/75", "参考文献首页一次读取、四项编辑、失败重试保留与真实双格式导出", async () => {
