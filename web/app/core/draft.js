@@ -1,4 +1,4 @@
-/* 提纲与初稿流程、核对、估算和恢复。v0.5（TB405、TB406、ER42；逐段生成、校验、保存与续写；P20、P22、P38、P42、P45、P48）。 */
+/* 提纲与初稿流程、核对、估算和恢复。v0.6（TB405、TB406、ER42；逐段生成与内容校验原因反馈重试；P20、P22、P38、P42、P45、P48）。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese } from "./card-parse.js";
 import { codeOf } from "./analysis-prompt.js";
@@ -225,17 +225,26 @@ export function createDraft(options = {}) {
   }
   listenRunner(runner);
   async function request(phase, req, parse) {
-    let parsed = null;
+    let parsed = null, draftCalls = 0, lastDraftInvalid = "";
     const before = clone(S.usage), started = clock.now();
     const result = await runner.add({ id: phase + ":" + (++seq), kind: phase === "draft" ? "draft" : "card", run: async ({ signal }) => {
-      const res = await options.model.chat({ ...req, signal });
+      const call = ++draftCalls;
+      let outbound = req;
+      if (phase === "draft" && call > 1 && lastDraftInvalid) outbound = { ...req, messages: [...(req.messages || []), { role: "user", content: "上一次输出未采用，校验失败原因：" + lastDraftInvalid + "。请重新输出完整这一段，并满足上述全部规则。" }] };
+      let res;
+      try { res = await options.model.chat({ ...outbound, signal }); }
+      catch (e) { if (phase === "draft") lastDraftInvalid = ""; throw e; }
       if (res?.usage) {
         const add = { inputTokens: res.usage.inputTokens || 0, outputTokens: res.usage.outputTokens || 0, requests: 1, elapsedMs: res.elapsedMs || 0, retries: 0 };
         if (res.usage.cacheHitTokens) add.cacheHitTokens = res.usage.cacheHitTokens;
         S.usage = addUsage(S.usage, add); emit("usage", { phase, add });
       }
       return res;
-    }, validate: res => { parsed = parse(res?.content); return parsed.ok ? true : { ok: false, reason: parsed.reason }; } });
+    }, validate: res => {
+      parsed = parse(res?.content);
+      if (phase === "draft") lastDraftInvalid = parsed.ok ? "" : String(parsed.reason || "未说明原因");
+      return parsed.ok ? true : { ok: false, reason: parsed.reason };
+    } });
     const used = { inputTokens: S.usage.inputTokens - before.inputTokens, outputTokens: S.usage.outputTokens - before.outputTokens, requests: S.usage.requests - before.requests, elapsedMs: S.usage.elapsedMs - before.elapsedMs, retries: S.usage.retries - before.retries };
     const cacheHits = (S.usage.cacheHitTokens || 0) - (before.cacheHitTokens || 0); if (cacheHits) used.cacheHitTokens = cacheHits;
     if (result.ok && phase === "outline") { S.outlineUsage = used; S.outlineMs = Math.max(0, clock.now() - started); }

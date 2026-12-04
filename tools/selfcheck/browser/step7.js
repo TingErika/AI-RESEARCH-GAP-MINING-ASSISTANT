@@ -1,4 +1,4 @@
-/* 第7步真实浏览器主链：管理、检索、逐段初稿、段级断点续写、恢复、导出与 ER42。v0.5。 */
+/* 第7步真实浏览器主链：管理、检索、逐段初稿、段级断点续写、恢复、导出与 ER42。v0.6：同步开发入口版本。 */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -39,7 +39,7 @@ export async function runStep7(page, env) {
     await wait("window.fgm.getDraft().phase === " + JSON.stringify(phase));
   }
 
-  check("第7步开发入口版本为 step7-v0.5", await page.eval("window.fgm.version === 'step7-v0.5'"));
+  check("第7步开发入口版本为 step7-v0.6", await page.eval("window.fgm.version === 'step7-v0.6'"));
   await resetToStep2(page); await setMock(page, { file: "", global: "", delay: "0" });
   const files = await upload(page, samples, ["N17", "N06", "A9", "A3", "W07"]);
   await page.click("#btnLib"); await wait("document.getElementById('drawer').classList.contains('on') && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 5000);

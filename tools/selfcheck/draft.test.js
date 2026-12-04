@@ -1,4 +1,4 @@
-/* 开发自测：提纲编辑、逐段初稿、段级断点续写、600 秒超时、ER42 与真实长度失败回归。v0.5。 */
+/* 开发自测：逐段初稿、段级断点、校验原因反馈重试、600 秒超时、ER42 与真实长度失败回归。v0.6。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDraft, parseDraft, parseDraftSection, parseDraftParagraph, parseOutline, buildOutlineRequest, buildDraftRequest, buildDraftSectionRequest, buildDraftParagraphRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
@@ -161,6 +161,40 @@ test("真实长度失败后的提示词明确句数、汉字数和安全边界�
   assert.equal(short.ok, false); assert.equal(short.reason, "每段正文须为 200 至 400 字，当前为 117 字");
 });
 
+test("内容校验失败后的必要重试只追加上次具体原因，首次和新段不带反馈", async () => {
+  const clock = createFakeClock(), base = createMockCardModel({ sleep: clock.sleep, now: clock.now }), draftRequests = [];
+  const model = { provider: "mock", calls: [], async chat(request) {
+    if (request.meta?.phase !== "draft") return base.chat(request);
+    draftRequests.push(request);
+    const res = await base.chat(request);
+    if (draftRequests.length === 1) {
+      const value = JSON.parse(res.content); value.paragraph.sentences = [{ text: "短".repeat(169), doc: "A1", quote: "Q1" }];
+      return { ...res, content: JSON.stringify(value) };
+    }
+    return res;
+  } };
+  const flow = createDraft({ model, clock, hasKey: () => true, getTopic: () => topic, getQuotes: () => quotes, prices: MOCK_PRICES, retryDelaysMs: [1, 1, 1] });
+  flow.select(topic); await clock.runAll(); await flow.whenIdle();
+  await writeDone({ flow, clock });
+  assert.equal(flow.state().phase, DRAFT_PHASE.DONE); assert.equal(draftRequests.length, 7);
+  assert.equal(draftRequests[0].messages.length, 2);
+  assert.ok(draftRequests[0].messages.every(m => !m.content.includes("上一次输出未采用")));
+  assert.equal(draftRequests[1].messages.length, 3);
+  assert.deepEqual(draftRequests[1].messages.slice(0, -1), draftRequests[0].messages);
+  const feedback = draftRequests[1].messages.at(-1);
+  assert.equal(feedback.role, "user"); assert.ok(feedback.content.includes("每段正文须为 200 至 400 字，当前为 169 字"));
+  assert.ok(feedback.content.includes("请重新输出完整这一段")); assert.equal(feedback.content.includes("短".repeat(20)), false);
+  assert.equal(draftRequests[2].meta.paragraphIndex, 1);
+  assert.ok(draftRequests.slice(2).every(r => r.messages.every(m => !m.content.includes("上一次输出未采用"))));
+});
+
+test("限流必要重试不伪造内容校验反馈", async () => {
+  const x = setup({ byPhase: { draft: "rate_limit" } }); await outlineReady(x); await writeDone(x);
+  assert.equal(x.flow.state().phase, DRAFT_PHASE.DONE);
+  const calls = x.model.calls.filter(c => c.phase === "draft"); assert.equal(calls.length, 7);
+  assert.ok(calls.every(c => c.request.messages.every(m => !m.content.includes("上一次输出未采用"))));
+});
+
 test("第二部分第二段失败并刷新后，重试只补后续段且累计全部写作用量", async () => {
   const x = await partialFailure(), first = JSON.stringify(x.flow.state().draftParts[0]);
   const secondFirst = JSON.stringify(x.flow.state().draftParts[1].paragraphs[0]);
@@ -198,6 +232,7 @@ test("写初稿请求使用600秒超时；超时最终失败仍可重试且不�
   assert.equal(x.flow.state().fail.kind, "timeout"); assert.match(x.flow.state().fail.message, /600 秒/);
   assert.equal(x.model.calls.filter(c => c.phase === "draft").length, 4);
   assert.ok(x.model.calls.filter(c => c.phase === "draft").every(c => c.request.meta.sectionIndex === 0 && c.request.meta.paragraphIndex === 0));
+  assert.ok(x.model.calls.filter(c => c.phase === "draft").every(c => c.request.messages.every(m => !m.content.includes("上一次输出未采用"))));
   assert.equal(x.model.calls.filter(c => c.phase === "outline").length, 1);
   assert.ok(x.flow.state().outline);
 });
