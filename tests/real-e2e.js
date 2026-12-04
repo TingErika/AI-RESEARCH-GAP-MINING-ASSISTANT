@@ -1,4 +1,4 @@
-/* v0.2（2026-12-04）：独立 Test 的真实 DeepSeek 小样本驱动；修正确认前导航。硬上限 0.8 元，修正后未重跑真实模型。 */
+/* v0.4（2026-12-04）：独立 Test 的真实 DeepSeek 小样本驱动；按 maxStep 从第5步进入选题，检查点击结果，逐轮留存证据并计量累计费用和模型请求工作区间。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,9 +6,35 @@ import { startServer, launch, PROJECT_DIR, SAMPLE_DIR } from "./drive.js";
 import { findSampleFile, readKeyFile, scrub } from "../tools/vendor-check/check.js";
 import { inspectDocx } from "./step6-docx-check.js";
 
-const OUT = path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.1"); fs.mkdirSync(OUT, { recursive: true });
-const LIMIT = 0.8, SAMPLE_CODES = ["N06", "B3", "W07"], port = 8182;
+const EVIDENCE = path.join(PROJECT_DIR, "tests", "evidence"), BASE_OUT = path.join(EVIDENCE, "real-e2e-v0.2");
+const TOTAL_LIMIT = 0.8, SAMPLE_CODES = ["N06", "B3", "W07"], port = 8182;
+const priorFiles = [path.join(EVIDENCE, "real-e2e-v0.1", "summary.json")];
+if (fs.existsSync(BASE_OUT)) for (const name of fs.readdirSync(BASE_OUT).filter(x => /^run-\d+$/.test(x)).sort()) priorFiles.push(path.join(BASE_OUT, name, "summary.json"));
+const priorUsage = priorFiles.filter(file => fs.existsSync(file)).map(file => {
+  const data = JSON.parse(fs.readFileSync(file, "utf8")); return { run: data.runId || "real-e2e-v0.1", spentYuan: Number(data.actualUsage?.spentYuan || 0), requests: Number(data.actualUsage?.requests || 0) };
+});
+const PRIOR_SPENT = priorUsage.reduce((sum, x) => sum + x.spentYuan, 0), LIMIT = Math.max(0, TOTAL_LIMIT - PRIOR_SPENT);
+let runNumber = 1, OUT;
+do { OUT = path.join(BASE_OUT, `run-${String(runNumber++).padStart(2, "0")}`); } while (fs.existsSync(OUT));
+fs.mkdirSync(OUT, { recursive: true });
+const RUN_ID = path.basename(OUT);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+function requestTiming(requests) {
+  const merge = rows => {
+    const ranges = rows.map(r => ({ start: Date.parse(r.at), end: Date.parse(r.at) + Number(r.elapsedMs || 0), stage: r.stage })).filter(x => Number.isFinite(x.start) && x.end >= x.start).sort((a, b) => a.start - b.start);
+    let activeMs = 0, start = null, end = null;
+    for (const x of ranges) {
+      if (start === null) { start = x.start; end = x.end; continue; }
+      if (x.start <= end) { end = Math.max(end, x.end); continue; }
+      activeMs += end - start; start = x.start; end = x.end;
+    }
+    if (start !== null) activeMs += end - start;
+    return { activeMs, requestElapsedSumMs: rows.reduce((sum, x) => sum + Number(x.elapsedMs || 0), 0) };
+  };
+  const stages = {};
+  for (const stage of [...new Set(requests.map(x => x.stage))]) stages[stage] = merge(requests.filter(x => x.stage === stage));
+  return { ...merge(requests), stages, note: "按每请求 at 至 at+elapsedMs 的墙钟区间求并集；并行请求不重复计时，不含驱动空闲/600秒等待；elapsedMs 在响应体克隆读取前记录，只作请求到响应区间，不替代产品阶段耗时" };
+}
 async function rawCdp(port, targetId) {
   const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(), target = list.find(x => x.id === targetId);
   if (!target) throw new Error("找不到 CDP 页面");
@@ -20,13 +46,13 @@ async function rawCdp(port, targetId) {
 
 const METER_SOURCE = `(() => {
   const nativeFetch = window.fetch.bind(window);
-  const meter = window.__realE2EMeter = { limitYuan: 0.8, spentRaw: 0, exhausted: false, blockedAttempts: 0, stage: 'connection', requests: [], totalInputTokens: 0, totalOutputTokens: 0 };
+  const meter = window.__realE2EMeter = { limitYuan: ${LIMIT}, spentRaw: 0, exhausted: false, blockedAttempts: 0, stage: 'connection', requests: [], totalInputTokens: 0, totalOutputTokens: 0 };
   window.fetch = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     if (new URL(url).origin !== 'https://api.deepseek.com') return nativeFetch(input, init);
     if (meter.exhausted) {
       meter.blockedAttempts++;
-      const e = new Error('累计费用已到上限 0.8 元，不再发请求'); e.retryable = false; throw e;
+      const e = new Error('本轮费用已到剩余上限 ${LIMIT.toFixed(8)} 元（累计总上限 ${TOTAL_LIMIT} 元），不再发请求'); e.retryable = false; throw e;
     }
     const body = init.body ? JSON.parse(init.body) : {}, rec = { index: meter.requests.length + 1, stage: meter.stage, at: new Date().toISOString(), model: body.model || '', startedMs: performance.now(), ok: null };
     meter.requests.push(rec);
@@ -60,7 +86,7 @@ async function main() {
   const key = readKeyFile(path.join(PROJECT_DIR, "密钥.local.json"));
   const safeText = value => scrub(typeof value === "string" ? value : JSON.stringify(value, null, 2), key);
   const writeSafe = (file, value) => { const text = safeText(value); if (key && text.includes(key)) throw new Error("脱敏自检失败"); fs.writeFileSync(file, text, "utf8"); };
-  const startedAt = Date.now(), result = { version: "real-e2e-test-v0.1", startedAt: new Date().toISOString(), implementation: "2413e81a2e434bebb2b64317c19ae38faad2e448", budgetLimitYuan: LIMIT, sampleCodes: SAMPLE_CODES, stages: {}, outcome: "not-run" };
+  const startedAt = Date.now(), result = { version: "real-e2e-test-v0.4", runId: RUN_ID, startedAt: new Date().toISOString(), implementation: "2413e81a2e434bebb2b64317c19ae38faad2e448", budgetLimitYuan: TOTAL_LIMIT, priorSpentYuan: PRIOR_SPENT, runBudgetLimitYuan: LIMIT, priorUsage, sampleCodes: SAMPLE_CODES, stages: {}, outcome: "not-run" };
   let server = null, browser = null, p = null, cdp = null, downloadEvents = [];
   const logLines = [];
   const log = s => { logLines.push(s); console.log(s); };
@@ -73,7 +99,7 @@ async function main() {
     cdp.on(m => { if (m.method.startsWith("Browser.download")) downloadEvents.push(m); });
     await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: path.join(OUT, "downloads"), eventsEnabled: true });
     await p.goto(server.url); checkReady: { if (!(await p.waitForReady(20000))) throw new Error("正常模式页面未就绪"); }
-    log("真实 DeepSeek 小样本开始：N06、B3、W07；硬上限 0.8 元");
+    log(`真实 DeepSeek 小样本 ${RUN_ID} 开始：N06、B3、W07；累计硬上限 ${TOTAL_LIMIT} 元，此前 ${PRIOR_SPENT.toFixed(8)} 元，本轮剩余 ${LIMIT.toFixed(8)} 元`);
     await p.type("#keyIn", key); await p.jsClick('[data-act="test"]');
     const connected = await p.waitFor("window.fgm.getState().tested === true", 90000);
     result.stages.connection = { ok: connected, state: await p.eval("window.fgm.getState().testRes") }; log("设置连接：" + (connected ? "成功" : "失败"));
@@ -100,11 +126,14 @@ async function main() {
     if (!grouped || (await p.eval("window.fgm.getAnalysis().grouping.status")) !== "done") throw new Error("真实归类没有完成，未继续生成");
     if ((await p.state()).step === 3) await p.jsClick("#btnNext");
     else await p.eval("document.querySelector('#stepper [data-n=\"4\"]')?.click()");
-    await p.waitFor("window.fgm.getState().step === 4", 10000);
+    const enteredConfirm = await p.waitFor("window.fgm.getState().step === 4", 10000);
+    result.stages.confirmNavigation = { entered: enteredConfirm, state: await p.state() };
+    if (!enteredConfirm) throw new Error("测试驱动未能从处理进入步骤4，未点击确认或启动缺口生成");
     const can = await p.eval("window.fgm.getAnalysis().canConfirm");
     if (!can.ok) {
       result.stages.generation = { skipped: true, reason: can.reason }; log("按页面规则不能继续：" + can.reason);
     } else {
+      await p.eval("window.__realE2EMeter.stage = 'gap-and-topics'");
       await p.jsClick('[data-act="analysisConfirm"]');
       const generated = await p.waitFor("['done','gap-failed','topic-failed'].includes(window.fgm.getAnalysis().phase)", 600000);
       result.stages.generation = { waited: generated, analysis: await p.eval("window.fgm.getAnalysis()") };
@@ -112,17 +141,52 @@ async function main() {
     }
 
     const afterAnalysis = await p.eval("window.fgm.getAnalysis()");
+    if (["gap-failed", "topic-failed"].includes(afterAnalysis.phase)) {
+      result.productFailure = { stage: "gap-and-topics", phase: afterAnalysis.phase, fail: afterAnalysis.fail };
+      throw new Error("真实缺口/选题失败：" + safeText(afterAnalysis.fail?.message || afterAnalysis.phase));
+    }
     if (afterAnalysis.phase === "done" && (afterAnalysis.topicList || []).length) {
-      await p.eval("document.querySelector('#stepper [data-n=\"6\"]')?.click()"); await p.eval("window.__realE2EMeter.stage = 'outline'");
-      await p.jsClick('#step6 [data-act="pickTopic"]');
+      const beforeTopics = await p.state();
+      if (beforeTopics.step !== 6) {
+        if (beforeTopics.maxStep >= 6) await p.eval("document.querySelector('#stepper [data-n=\"6\"]')?.click()");
+        else if (beforeTopics.step === 5) await p.jsClick("#btnNext");
+        else throw new Error(`测试驱动无法从步骤 ${beforeTopics.step}/maxStep ${beforeTopics.maxStep} 进入选题`);
+      }
+      const enteredTopics = await p.waitFor("window.fgm.getState().step === 6", 10000);
+      const pickButton = await p.eval("(()=>{const b=document.querySelector('#step6 [data-act=\"pickTopic\"]');return b?{id:b.dataset.id,disabled:b.disabled}:null})()");
+      result.stages.topicNavigation = { entered: enteredTopics, before: { step: beforeTopics.step, maxStep: beforeTopics.maxStep }, after: await p.state(), button: pickButton };
+      if (!enteredTopics || !pickButton) throw new Error("步骤6没有渲染候选选题按钮，未启动提纲或长时间空等");
+      if (pickButton.disabled) throw new Error("真实候选选题按钮在已连接有 Key 时仍禁用，未启动提纲");
+      await p.eval("window.__realE2EMeter.stage = 'outline'");
+      const picked = await p.jsClick('#step6 [data-act="pickTopic"]');
+      const selectionStarted = await p.waitFor("window.fgm.getDraft().topicId !== null && ['outline-running','outline-ready','outline-failed'].includes(window.fgm.getDraft().phase)", 10000);
+      result.stages.topicPick = { clicked: picked, selectionStarted, draft: await p.eval("window.fgm.getDraft()") };
+      if (!picked || !selectionStarted) throw new Error("点击候选后未进入提纲生成，未做长时间空等");
       const outlined = await p.waitFor("['outline-ready','outline-failed'].includes(window.fgm.getDraft().phase)", 600000);
       result.stages.outline = { waited: outlined, draft: await p.eval("window.fgm.getDraft()") };
       log("提纲阶段：" + (await p.eval("window.fgm.getDraft().phase")));
-      if ((await p.eval("window.fgm.getDraft().phase")) === "outline-ready") {
-        await p.eval("window.__realE2EMeter.stage = 'draft'"); await p.jsClick('[data-act="draftWrite"]');
+      const outlineState = await p.eval("window.fgm.getDraft()");
+      if (outlineState.phase === "outline-failed") {
+        result.productFailure = { stage: "outline", phase: outlineState.phase, fail: outlineState.fail };
+        throw new Error("真实提纲失败：" + safeText(outlineState.fail?.message || "见原始状态"));
+      }
+      if (outlineState.phase === "outline-ready") {
+        const writeButton = await p.eval("(()=>{const b=document.querySelector('[data-act=\"draftWrite\"]');return b?{disabled:b.disabled}:null})()");
+        result.stages.draftStart = { button: writeButton, state: await p.state() };
+        if (!writeButton || writeButton.disabled) throw new Error("提纲完成后写全文按钮不存在或禁用，未启动初稿");
+        await p.eval("window.__realE2EMeter.stage = 'draft'");
+        const writeClicked = await p.jsClick('[data-act="draftWrite"]');
+        const draftStarted = await p.waitFor("['draft-running','done','draft-failed'].includes(window.fgm.getDraft().phase)", 10000);
+        result.stages.draftStart.clicked = writeClicked; result.stages.draftStart.started = draftStarted;
+        if (!writeClicked || !draftStarted) throw new Error("点击写全文后未进入初稿生成，未做长时间空等");
         const written = await p.waitFor("['done','draft-failed'].includes(window.fgm.getDraft().phase)", 900000);
         result.stages.draft = { waited: written, draft: await p.eval("window.fgm.getDraft()") };
         log("初稿阶段：" + (await p.eval("window.fgm.getDraft().phase")));
+        const writtenState = await p.eval("window.fgm.getDraft()");
+        if (writtenState.phase === "draft-failed") {
+          result.productFailure = { stage: "draft", phase: writtenState.phase, fail: writtenState.fail };
+          throw new Error("真实初稿失败：" + safeText(writtenState.fail?.message || "见原始状态"));
+        }
         if (written) await p.shot("real-draft.png");
       }
     } else result.stages.draft = { skipped: "当前真实分析没有可写的候选选题，未伪造提纲或初稿" };
@@ -176,13 +240,18 @@ async function main() {
   } catch (e) {
     result.outcome = result.outcome === "not-run" ? "failed" : result.outcome;
     result.error = String(e?.message || e); log("真实流程停止：" + scrub(result.error, key));
+    if (p) {
+      try { result.failureState = await p.eval("({state:window.fgm.getState(),run:window.fgm.getRun(),analysis:window.fgm.getAnalysis(),draft:window.fgm.getDraft(),export:window.fgm.getExport()})"); } catch {}
+      try { await p.shot("real-failure.png"); } catch {}
+    }
   } finally {
     try {
       const meter = p ? await p.eval("window.__realE2EMeter") : null;
       if (meter) {
         result.meter = meter;
-        result.actualUsage = { requests: meter.requests.length, blockedAttempts: meter.blockedAttempts, inputTokens: meter.totalInputTokens, outputTokens: meter.totalOutputTokens, spentYuan: meter.spentRaw, spentRounded: Number(meter.spentRaw.toFixed(6)), limitYuan: LIMIT, exhausted: meter.exhausted, note: "按接口实际返回 usage 和请求时单价计算，不等同于厂商次日账单" };
-        log("实际请求 " + meter.requests.length + " 次；按用量计费 " + meter.spentRaw.toFixed(6) + " 元；上限 " + LIMIT + " 元");
+        const timing = requestTiming(meter.requests), cumulativeSpentYuan = PRIOR_SPENT + meter.spentRaw;
+        result.actualUsage = { requests: meter.requests.length, blockedAttempts: meter.blockedAttempts, inputTokens: meter.totalInputTokens, outputTokens: meter.totalOutputTokens, spentYuan: meter.spentRaw, spentRounded: Number(meter.spentRaw.toFixed(6)), limitYuan: LIMIT, exhausted: meter.exhausted, priorSpentYuan: PRIOR_SPENT, cumulativeSpentYuan, cumulativeLimitYuan: TOTAL_LIMIT, modelWorkMs: timing.activeMs, modelWorkSeconds: Number((timing.activeMs / 1000).toFixed(3)), requestElapsedSumMs: timing.requestElapsedSumMs, modelWorkByStage: timing.stages, modelWorkNote: timing.note, note: "按接口实际返回 usage 和请求时单价计算，不等同于厂商次日账单" };
+        log(`实际请求 ${meter.requests.length} 次；本轮按用量计费 ${meter.spentRaw.toFixed(8)} 元；累计 ${cumulativeSpentYuan.toFixed(8)} / ${TOTAL_LIMIT} 元；模型请求工作区间 ${(timing.activeMs / 1000).toFixed(3)} 秒`);
       }
     } catch (e) { result.meterError = String(e?.message || e); }
     if (p) {
@@ -207,7 +276,7 @@ async function main() {
     walk(OUT); if (unsafe.length) { for (const file of unsafe) fs.rmSync(file, { force: true }); throw new Error("证据安全扫描发现 Key，已删除相关文件"); }
   }
   console.log("真实流程结论：" + result.outcome + "；结果数见 summary.json；总用时 " + Math.round(result.elapsedMs / 1000) + " 秒");
-  if (result.outcome !== "complete" || result.actualUsage?.spentRaw > LIMIT || !result.cleanup || result.cleanup.localStorageKeys !== 0) process.exitCode = 1;
+  if (result.outcome !== "complete" || result.actualUsage?.cumulativeSpentYuan >= TOTAL_LIMIT || !result.cleanup || result.cleanup.localStorageKeys !== 0) process.exitCode = 1;
 }
 
 main().catch(e => { console.error("真实验证驱动失败：" + String(e?.message || e).replace(/sk-[A-Za-z0-9_-]+/g, "***")); process.exitCode = 1; });
