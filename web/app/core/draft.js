@@ -1,4 +1,4 @@
-/* 提纲与初稿流程、核对、估算和恢复。v0.3（TB405、TB406、ER42；P20、P22、P38、P42、P45、P48；初稿长度提示明确到句数与汉字数）。 */
+/* 提纲与初稿流程、核对、估算和恢复。v0.4（TB405、TB406、ER42；逐部分生成、校验、保存与续写；P20、P22、P38、P42、P45、P48）。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese } from "./card-parse.js";
 import { codeOf } from "./analysis-prompt.js";
@@ -80,18 +80,15 @@ export function parseOutline(content, topic) {
   return valid.ok ? { ok: true, outline } : valid;
 }
 
-export function parseDraft(content, outline, topic, allQuotes) {
-  const { value, error } = readObject(content);
-  if (error) return bad(error);
-  if (!Array.isArray(value.sections) || value.sections.length !== outline.sections.length) return bad("初稿三部分与已确认提纲不一致");
+function parseDraftSections(rawSections, outline, topic, allQuotes, sectionIndex = null) {
   const knownDocs = new Map(topicDocs(topic).map(d => [d.code, d]));
   const allDocs = new Map((allQuotes || []).map(q => [codeOf(q.key), { id: q.docId, code: codeOf(q.key), key: q.key }]));
   const quoteById = new Map((allQuotes || []).map(q => [q.id, q]));
   const sections = [];
   let unverifiedCount = 0;
-  for (const [i, raw] of value.sections.entries()) {
-    const expected = outline.sections[i];
-    if (raw.name !== expected.name || !Array.isArray(raw.paragraphs) || raw.paragraphs.length !== expected.paragraphs.length) return bad("初稿段落与已确认提纲不一致");
+  for (const [j, raw] of rawSections.entries()) {
+    const i = sectionIndex === null ? j : sectionIndex, expected = outline.sections[i];
+    if (!expected || !raw || raw.name !== expected.name || !Array.isArray(raw.paragraphs) || raw.paragraphs.length !== expected.paragraphs.length) return bad("初稿段落与已确认提纲不一致");
     const paragraphs = [];
     let sectionCitations = 0;
     for (const [j, p] of raw.paragraphs.entries()) {
@@ -121,7 +118,24 @@ export function parseDraft(content, outline, topic, allQuotes) {
     if (sectionCitations < 3) return bad(expected.name + "至少要有 3 处带编号的引用");
     sections.push({ id: expected.id, name: expected.name, paragraphs });
   }
-  return { ok: true, draft: { sections, unverifiedCount } };
+  return { ok: true, sections, unverifiedCount };
+}
+
+export function parseDraft(content, outline, topic, allQuotes) {
+  const { value, error } = readObject(content);
+  if (error) return bad(error);
+  if (!Array.isArray(value.sections) || value.sections.length !== outline.sections.length) return bad("初稿三部分与已确认提纲不一致");
+  const parsed = parseDraftSections(value.sections, outline, topic, allQuotes);
+  return parsed.ok ? { ok: true, draft: { sections: parsed.sections, unverifiedCount: parsed.unverifiedCount } } : parsed;
+}
+
+export function parseDraftSection(content, outline, topic, allQuotes, sectionIndex) {
+  const { value, error } = readObject(content);
+  if (error) return bad(error);
+  if (!Number.isInteger(sectionIndex) || !outline.sections[sectionIndex]) return bad("初稿部分编号不正确");
+  if (!value.section || typeof value.section !== "object" || Array.isArray(value.section)) return bad("缺了必填的项：section");
+  const parsed = parseDraftSections([value.section], outline, topic, allQuotes, sectionIndex);
+  return parsed.ok ? { ok: true, section: parsed.sections[0], unverifiedCount: parsed.unverifiedCount } : parsed;
 }
 
 export function buildOutlineRequest(topic) {
@@ -141,6 +155,18 @@ export function buildDraftRequest(outline, topic) {
   ], meta: { phase: "draft", docId: "draft", name: topic?.title || "" }, thinking: false, json: true };
 }
 
+export function buildDraftSectionRequest(outline, topic, sectionIndex) {
+  const section = outline.sections[sectionIndex];
+  if (!section || !Number.isInteger(sectionIndex)) throw new RangeError("初稿部分编号不正确");
+  const allowed = new Set(section.paragraphs.flatMap(p => p.docs));
+  const evidence = (topic?.quotes || []).filter(q => q.verified !== false && allowed.has(codeOf(q.key))).map(q => ({ quote: q.id, doc: codeOf(q.key), docId: q.docId, page: q.page, text: q.quote }));
+  const input = { sectionIndex, title: topic?.title, question: topic?.question, gap: topic?.gap?.text, section, evidence };
+  return { messages: [
+    { role: "system", content: "只写已确认提纲的第 " + (sectionIndex + 1) + " 部分「" + section.name + "」，不要写其它部分。严格按该部分提纲写，不增删段、不改变段落顺序。每段 200 至 400 字；建议每段写 3 至 5 句，每句约 70 至 110 个中文汉字，并把每段总字数目标控制在 240 至 360 字，给硬性范围留出安全边界，提交前逐段检查。每句必须有 text、doc、quote；doc 只能是该段提纲允许的文献，quote 必须是同一文献的已核实 Q 编号。本部分至少 3 处引用。只返回 JSON：{\"section\":{\"name\":\"固定名称\",\"paragraphs\":[{\"id\":\"提纲段号\",\"sentences\":[{\"text\":\"\",\"doc\":\"\",\"quote\":\"Q1\"}]}]}}。" },
+    { role: "user", content: "只写提纲第 " + (sectionIndex + 1) + " 部分（JSON）：" + JSON.stringify(input) },
+  ], meta: { phase: "draft", docId: "draft", name: topic?.title || "", sectionIndex }, thinking: false, json: true };
+}
+
 export function estimateDraft(outline, prices) {
   const paragraphs = (outline?.sections || []).reduce((n, s) => n + (s.paragraphs || []).length, 0);
   const result = { paragraphs, words: { low: paragraphs * 200, high: paragraphs * 400 }, minutes: { low: Math.max(1, Math.ceil(paragraphs / 4)), high: Math.max(2, Math.ceil(paragraphs / 2)) }, cost: null };
@@ -148,7 +174,7 @@ export function estimateDraft(outline, prices) {
   return result;
 }
 
-const fresh = () => ({ version: 1, topicId: null, title: "", phase: DRAFT_PHASE.IDLE, outline: null, draft: null, fail: null, notice: "", usage: emptyUsage(), outlineUsage: null, draftUsage: null, outlineMs: null, draftMs: null, phaseStartedAt: null });
+const fresh = () => ({ version: 1, topicId: null, title: "", phase: DRAFT_PHASE.IDLE, outline: null, draft: null, draftParts: [], draftBase: null, fail: null, notice: "", usage: emptyUsage(), outlineUsage: null, draftUsage: null, outlineMs: null, draftMs: null, phaseStartedAt: null });
 
 function draftFailure(error) {
   const info = failureFromError(error);
@@ -183,9 +209,11 @@ export function createDraft(options = {}) {
       return res;
     }, validate: res => { parsed = parse(res?.content); return parsed.ok ? true : { ok: false, reason: parsed.reason }; } });
     const used = { inputTokens: S.usage.inputTokens - before.inputTokens, outputTokens: S.usage.outputTokens - before.outputTokens, requests: S.usage.requests - before.requests, elapsedMs: S.usage.elapsedMs - before.elapsedMs, retries: S.usage.retries - before.retries };
-    if (result.ok) {
-      if (phase === "outline") { S.outlineUsage = used; S.outlineMs = Math.max(0, clock.now() - started); }
-      else { S.draftUsage = used; S.draftMs = Math.max(0, clock.now() - started); }
+    const cacheHits = (S.usage.cacheHitTokens || 0) - (before.cacheHitTokens || 0); if (cacheHits) used.cacheHitTokens = cacheHits;
+    if (result.ok && phase === "outline") { S.outlineUsage = used; S.outlineMs = Math.max(0, clock.now() - started); }
+    if (phase === "draft") {
+      S.draftUsage = addUsage(S.draftUsage || emptyUsage(), used);
+      S.draftMs = (S.draftMs || 0) + Math.max(0, clock.now() - started);
     }
     if (!result.ok) throw result.error;
     return parsed;
@@ -239,10 +267,20 @@ export function createDraft(options = {}) {
     if (!options.hasKey()) return bad("先回到设置那一步填好 Key");
     if (!S.outline || ![DRAFT_PHASE.OUTLINE_READY, DRAFT_PHASE.DRAFT_FAILED].includes(S.phase)) return bad("请先出提纲");
     const valid = validateOutline(S.outline, topicNow()); if (!valid.ok) return valid;
+    const base = JSON.stringify({ topicId: S.topicId, outline: S.outline });
+    if (S.draftBase !== base) { S.draftParts = []; S.draftUsage = null; S.draftMs = null; }
+    S.draftBase = base; S.draft = null;
     S.phase = DRAFT_PHASE.DRAFT_RUNNING; S.phaseStartedAt = Date.now(); S.fail = null; emit("draft-started", {}); await persist();
     try {
-      const parsed = await request("draft", buildDraftRequest(S.outline, topicNow()), content => parseDraft(content, S.outline, topicNow(), options.getQuotes()));
-      S.draft = { topicId: S.topicId, title: S.title, ...parsed.draft, simulated: options.model.provider === "mock" };
+      for (let sectionIndex = 0; sectionIndex < DRAFT_SECTIONS.length; sectionIndex++) {
+        const id = S.outline.sections[sectionIndex].id;
+        if (S.draftParts.some(s => s.id === id)) continue;
+        const parsed = await request("draft", buildDraftSectionRequest(S.outline, topicNow(), sectionIndex), content => parseDraftSection(content, S.outline, topicNow(), options.getQuotes(), sectionIndex));
+        S.draftParts.push(parsed.section); emit("draft-part-done", { sectionIndex, completed: S.draftParts.length }); await persist();
+      }
+      const sections = S.outline.sections.map(expected => S.draftParts.find(s => s.id === expected.id));
+      const unverifiedCount = sections.reduce((n, section) => n + section.paragraphs.flatMap(p => p.sentences).filter(s => !s.verified).length, 0);
+      S.draft = { topicId: S.topicId, title: S.title, sections, unverifiedCount, simulated: options.model.provider === "mock" };
       S.phase = DRAFT_PHASE.DONE; S.fail = null; S.notice = "初稿已生成";
       emit("draft-done", { unverified: S.draft.unverifiedCount }); await persist(); return { ok: true };
     } catch (e) {
@@ -279,6 +317,8 @@ export function createDraft(options = {}) {
       const saved = await store.load();
       if (saved?.version === 1) {
         S = { ...fresh(), ...saved, usage: { ...emptyUsage(), ...(saved.usage || {}) } };
+        const base = JSON.stringify({ topicId: S.topicId, outline: S.outline });
+        if (S.draftBase !== base && S.draftParts.length) { S.draftParts = []; S.draftBase = null; S.draftUsage = null; S.draftMs = null; }
         if ([DRAFT_PHASE.OUTLINE_RUNNING, DRAFT_PHASE.DRAFT_RUNNING].includes(S.phase)) { S.phase = S.outline ? DRAFT_PHASE.DRAFT_FAILED : DRAFT_PHASE.OUTLINE_FAILED; S.fail = failureInfoForReload(); }
         emit("loaded", { restored: true }); return { restored: true };
       }

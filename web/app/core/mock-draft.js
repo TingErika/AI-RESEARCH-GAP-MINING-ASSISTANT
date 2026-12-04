@@ -1,4 +1,4 @@
-/* 从真实提纲与证据构造确定性的模拟提纲/初稿。v0.1。 */
+/* 从真实提纲与证据构造确定性的模拟提纲/初稿。v0.2：支持 sectionIndex 单部分协议并保留整篇兼容。 */
 
 const MARK = "（JSON）：";
 function inputOf(request) {
@@ -27,10 +27,12 @@ function sentenceText(section, paragraph, sentence) {
 }
 
 export function mockDraft(request, scenario = "") {
-  const input = inputOf(request), outline = input.outline || { sections: [] }, evidence = input.evidence || [];
+  const input = inputOf(request), outline = input.outline || (input.section ? { sections: [input.section] } : { sections: [] }), evidence = input.evidence || [];
+  const requestedIndex = Number.isInteger(request?.meta?.sectionIndex) ? request.meta.sectionIndex : null;
   let sentenceNumber = 0, changedRef = false;
   const sections = outline.sections.map((section, sectionIndex) => {
     let inSection = 0;
+    const sourceIndex = requestedIndex === null ? sectionIndex : requestedIndex;
     return {
       name: section.name,
       paragraphs: section.paragraphs.map(paragraph => ({
@@ -42,12 +44,12 @@ export function mockDraft(request, scenario = "") {
           let quote = q?.quote || "Q999";
           if (scenario === "invalid-ref" && !changedRef) { changedRef = true; return { text: sentenceText(section.name, paragraph.id, at + 1), doc: "W99", quote }; }
           if (scenario === "draft-q-mismatch" && at === 0) quote = "Q999";
-          if (scenario === "draft-unverified" && sectionIndex > 0 && local < 2) quote = "Q999";
+          if (scenario === "draft-unverified" && sourceIndex > 0 && local < 2) quote = "Q999";
           return { text: sentenceText(section.name, paragraph.id, at + 1), doc, quote };
         }),
       })),
     };
   });
   if (scenario === "invalid-missing" && sections[0]?.paragraphs[0]) delete sections[0].paragraphs[0].sentences;
-  return JSON.stringify({ sections });
+  return JSON.stringify(requestedIndex === null ? { sections } : { section: sections[0] });
 }

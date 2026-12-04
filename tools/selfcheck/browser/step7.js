@@ -1,4 +1,4 @@
-/* 第7步真实浏览器主链：管理、检索、提纲、初稿、恢复、导出与 ER42 无 Key 界面。v0.3：同步开发入口版本。 */
+/* 第7步真实浏览器主链：管理、检索、逐部分初稿、断点续写、恢复、导出与 ER42。v0.4。 */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -39,7 +39,7 @@ export async function runStep7(page, env) {
     await wait("window.fgm.getDraft().phase === " + JSON.stringify(phase));
   }
 
-  check("第7步开发入口版本为 step7-v0.3", await page.eval("window.fgm.version === 'step7-v0.3'"));
+  check("第7步开发入口版本为 step7-v0.4", await page.eval("window.fgm.version === 'step7-v0.4'"));
   await resetToStep2(page); await setMock(page, { file: "", global: "", delay: "0" });
   const files = await upload(page, samples, ["N17", "N06", "A9", "A3", "W07"]);
   await page.click("#btnLib"); await wait("document.getElementById('drawer').classList.contains('on') && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 5000);
@@ -146,15 +146,26 @@ export async function runStep7(page, env) {
   check("ER42：恢复 Key 后写全文可点，已有提纲不变", await page.eval("!document.querySelector('[data-act=\"draftWrite\"]').disabled") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
 
   const outlineCalls = await page.eval("window.fgm.modelCalls().filter(c=>c.phase==='outline').length");
-  await setPhase("draft", "error"); await setMock(page, { delay: "0" });
-  await page.click('[data-act="draftWrite"]'); await wait("window.fgm.getDraft().phase === 'draft-failed'", 30000);
+  await setMock(page, { delay: "50" });
+  await page.eval("window.fgm.mock.scenarios.scenario = function(request){return request.meta && request.meta.phase === 'draft' && request.meta.sectionIndex === 1 ? 'error' : '';}");
+  await page.click('[data-act="draftWrite"]');
+  await wait("window.fgm.getDraft().phase === 'draft-running' && window.fgm.getDraft().draftParts.length === 1");
+  check("逐部分写作中显示已保存 1 / 3 部分，尚不冒充完整初稿", has(await text(page, "#draftRunning"), "1 / 3") && (await page.eval("window.fgm.getDraft().draft === null")));
+  await wait("window.fgm.getDraft().phase === 'draft-failed'", 30000);
   check("写初稿失败有说明和重试，提纲保留且没有重复出提纲", has(await text(page, "#draftError"), "重试") && (await page.eval("window.fgm.getDraft().outline !== null")) && (await page.eval("window.fgm.modelCalls().filter(c=>c.phase==='outline').length")) === outlineCalls);
+  check("第二部分失败时只保存已合格的第一部分，完整初稿仍为空", await page.eval("window.fgm.getDraft().draftParts.length === 1 && window.fgm.getDraft().draftParts[0].id === 's1' && window.fgm.getDraft().draft === null"));
   await clearKeyFromDraft("draft-failed");
   check("ER42：写作失败后清 Key，重试不可点并显示设置提示，提纲不变", await page.eval("document.querySelector('[data-act=\"draftRetry\"]').disabled") && has(await text(page, "#draftError"), "先回到设置那一步填好 Key") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
   await page.shotRect("#draftWork", "72-step7-no-key.png");
   await restoreKeyToDraft("draft-failed");
   check("ER42：恢复 Key 后失败重试可点，已有提纲不变", await page.eval("!document.querySelector('[data-act=\"draftRetry\"]').disabled") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
+  const partialSaved = await idbDraftPhase("draft-failed"); await waitSaved(page); page.clearDialogs(); await page.reload(100);
+  for (let i=0;i<30&&!page.dialogs().some(d=>d.type==='beforeunload');i++) await page.wait(100);
+  if (page.dialogs().some(d=>d.type==='beforeunload')) await page.handleDialog(true);
+  await wait("window.fgm && window.fgm.ready && window.fgm.getDraft().phase === 'draft-failed' && window.fgm.getDraft().draftParts.length === 1", 20000);
+  check("部分成功后真实刷新仍保留第一部分，完整初稿不被冒充", partialSaved && await page.eval("window.fgm.getDraft().draftParts[0].id === 's1' && window.fgm.getDraft().draft === null"));
   await setPhase("draft", "draft-unverified"); await page.click('[data-act="draftRetry"]'); await wait("window.fgm.getDraft().phase === 'done'", 30000);
+  check("刷新后的重试只补第二、三部分，不重复已成功第一部分", await page.eval("window.fgm.modelCalls().filter(c=>c.phase==='draft').length === 2 && window.fgm.getDraft().draftParts.length === 3"));
   draft = await page.eval("window.fgm.getDraft()");
   check("初稿三部分、各至少3处双编号、每段200至400字，模拟标识与规定提醒齐全", draft.draft.sections.length === 3 && draft.draft.sections.every(s => s.paragraphs.flatMap(p=>p.sentences).filter(x=>x.citation).length >= 3 && s.paragraphs.every(p=>{const n=Array.from(p.sentences.map(x=>x.text).join("")).length;return n>=200&&n<=400;})) && has(await text(page, "#step7"), "AI 生成草稿，仅供参考，须经作者核实与改写") && has(await text(page, "#step7"), "初稿能否用于提交，以所在学校的规定为准") && has(await text(page, "#step7"), "AI 生成") && has(await text(page, "#step7"), "模拟"));
   check("Q不匹配去掉引用、整句保留未核实；超过3句顶部原句提示，不整篇重写", draft.draft.unverifiedCount === 4 && has(await text(page, "#topMsg"), "有 4 句没有找到出处，请逐句核对") && (await page.eval("document.querySelectorAll('#draftResult .st.bad').length")) === 4);

@@ -1,4 +1,4 @@
-/* 第7屏的提纲编辑与初稿。v0.2（TB405、TB406、ER42）。 */
+/* 第7屏的提纲编辑与初稿。v0.3（TB405、TB406、ER42；显示逐部分进度）。 */
 
 import { escapeHtml as esc, formatTokens, formatDuration } from "../core/util.js";
 import { aiTag, AI_TAG } from "./analysis-view.js";
@@ -53,7 +53,7 @@ export function createDraftScreen(ctx, { flow }) {
     if (st.notice) h += '<div class="box blue" id="draftNotice">' + esc(st.notice) + '</div>';
     if (st.phase === DRAFT_PHASE.IDLE) h += '<div class="box gray">还没有选择候选选题。可以回到「看选题」先出提纲；不选题也可以只导出当前报告。</div>';
     if (st.phase === DRAFT_PHASE.OUTLINE_RUNNING) h += '<div class="box blue" id="outlineRunning"><b>正在出提纲</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '。</div>';
-    if (st.phase === DRAFT_PHASE.DRAFT_RUNNING) h += '<div class="box blue" id="draftRunning"><b>正在写初稿</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '。提纲已保留。</div>';
+    if (st.phase === DRAFT_PHASE.DRAFT_RUNNING) h += '<div class="box blue" id="draftRunning"><b>正在写初稿</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '；已完成并保存 ' + (st.draftParts?.length || 0) + ' / 3 部分。提纲已保留。</div>';
     if (st.fail) h += '<div class="box red" id="draftError"><b>' + esc(st.fail.title || "生成失败") + '。</b>' + esc(st.fail.message) + ' 已有提纲和结果保留。<button type="button" data-act="draftRetry"' + (retry?.ok ? "" : " disabled") + '>重试</button>' + (retry && !retry.ok ? '<span class="small">' + esc(retry.reason) + '</span>' : "") + '</div>';
     h += outlineHtml() + draftHtml() + '</section>';
     return h;

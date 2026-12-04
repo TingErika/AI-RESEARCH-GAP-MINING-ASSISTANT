@@ -1,7 +1,7 @@
-/* 开发自测：提纲编辑、初稿核对、重试、恢复、600 秒超时、ER42 与真实长度失败后的提示词回归。v0.3。 */
+/* 开发自测：提纲编辑、逐部分初稿、断点续写、600 秒超时、ER42 与真实长度失败回归。v0.4。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDraft, parseDraft, parseOutline, buildOutlineRequest, buildDraftRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
+import { createDraft, parseDraft, parseDraftSection, parseOutline, buildOutlineRequest, buildDraftRequest, buildDraftSectionRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
 import { createMockCardModel } from "../../web/app/core/mock-cards.js";
 import { createFakeClock, flush } from "./helpers.js";
 import { MOCK_PRICES } from "../../web/app/core/pricing.js";
@@ -20,6 +20,13 @@ function setup(config = {}, withStore = false) {
 }
 async function outlineReady(x) { x.flow.select(topic); await x.clock.runAll(); await x.flow.whenIdle(); assert.equal(x.flow.state().phase, DRAFT_PHASE.OUTLINE_READY, x.flow.state().fail?.message); }
 async function writeDone(x) { const pending = x.flow.write(); await x.clock.runAll(); await pending; await x.flow.whenIdle(); }
+async function partialFailure() {
+  const x = setup({ scenario: request => request.meta?.phase === "draft" && request.meta?.sectionIndex === 1 ? "invalid-format" : "" }, true);
+  await outlineReady(x); await writeDone(x);
+  assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED);
+  assert.equal(x.flow.state().draft, null); assert.equal(x.flow.state().draftParts.length, 1);
+  return x;
+}
 
 test("正常出提纲再写初稿：三部分、每段200至400字、各至少3处双编号引用，usage和模拟标识齐全", async () => {
   const x = setup(); await outlineReady(x);
@@ -35,7 +42,7 @@ test("正常出提纲再写初稿：三部分、每段200至400字、各至少3�
     assert.ok(sentences.every(x => x.citation && /^Q\d+$/.test(x.citation.quote) && x.citation.doc));
     for (const p of s.paragraphs) { const n = Array.from(p.sentences.map(x => x.text).join("")).length; assert.ok(n >= 200 && n <= 400, String(n)); }
   }
-  const usage = x.flow.usageReport(); assert.equal(usage.requests, 2); assert.ok(usage.costYuan != null); assert.ok(usage.outline && usage.draft);
+  const usage = x.flow.usageReport(); assert.equal(usage.requests, 4); assert.equal(usage.draft.requests, 3); assert.ok(usage.costYuan != null); assert.ok(usage.outline && usage.draft);
 });
 
 test("提纲删段、同部分调序和换文献；删段后初稿不含该段；部分不足2篇不能写", async () => {
@@ -96,6 +103,23 @@ test("写初稿失败保留提纲，重试不重复出提纲；新建和刷新�
   const noKey = setup({ hasKey: false }); assert.equal(noKey.flow.select(topic).ok, false); assert.match(noKey.flow.select(topic).reason, /填好 Key/);
 });
 
+test("逐部分协议每次只返回当前固定部分，沿用原段落、字数和证据校验", async () => {
+  const outline = parseOutline((await createMockCardModel({}).chat(buildOutlineRequest(topic))).content, topic).outline;
+  for (let i = 0; i < 3; i++) {
+    const request = buildDraftSectionRequest(outline, topic, i);
+    assert.equal(request.meta.sectionIndex, i); assert.ok(request.messages[0].content.includes("提交前逐段检查"));
+    const res = await createMockCardModel({}).chat(request), value = JSON.parse(res.content);
+    assert.equal(value.section.name, DRAFT_SECTIONS[i]); assert.equal("sections" in value, false);
+    const parsed = parseDraftSection(res.content, outline, topic, quotes, i);
+    assert.equal(parsed.ok, true, parsed.reason); assert.equal(parsed.section.id, outline.sections[i].id);
+  }
+  const request = buildDraftSectionRequest(outline, topic, 0);
+  for (const scenario of ["invalid-format", "invalid-ref", "invalid-missing"]) {
+    const res = await createMockCardModel({ scenario }).chat(request);
+    assert.equal(parseDraftSection(res.content, outline, topic, quotes, 0).ok, false, scenario);
+  }
+});
+
 test("真实长度失败后的提示词明确句数、汉字数和安全边界，200至400字校验不变", async () => {
   const outline = parseOutline((await createMockCardModel({}).chat(buildOutlineRequest(topic))).content, topic).outline;
   const request = buildDraftRequest(outline, topic), prompt = request.messages[0].content;
@@ -108,12 +132,40 @@ test("真实长度失败后的提示词明确句数、汉字数和安全边界�
   assert.equal(short.ok, false); assert.equal(short.reason, "每段正文须为 200 至 400 字，当前为 117 字");
 });
 
+test("第二部分失败并刷新后，重试只补第二、三部分且累计全部写作用量", async () => {
+  const x = await partialFailure(), first = JSON.stringify(x.flow.state().draftParts[0]);
+  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 0).length, 1);
+  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 1).length, 4);
+  const failedUsage = structuredClone(x.flow.usageReport().draft), failedMs = x.flow.state().draftMs;
+  assert.equal(failedUsage.requests, 5); assert.ok(failedMs > 0);
+  const model = createMockCardModel({ delayMs: 1, sleep: x.clock.sleep, now: x.clock.now });
+  const other = createDraft({ model, clock: x.clock, hasKey: () => true, getTopic: () => topic, getQuotes: () => quotes, prices: MOCK_PRICES, store: { save: async () => {}, load: async () => structuredClone(x.getSaved()) } });
+  await other.load();
+  assert.equal(other.state().phase, DRAFT_PHASE.DRAFT_FAILED); assert.equal(other.state().draftParts.length, 1); assert.equal(other.state().draft, null);
+  other.retry(); await x.clock.runAll(); await other.whenIdle(); await flush();
+  assert.equal(other.state().phase, DRAFT_PHASE.DONE); assert.equal(other.state().draft.sections.length, 3);
+  assert.deepEqual(other.state().draft.sections.map(s => s.name), [...DRAFT_SECTIONS]);
+  assert.equal(JSON.stringify(other.state().draftParts[0]), first);
+  assert.deepEqual(model.calls.filter(c => c.phase === "draft").map(c => c.request.meta.sectionIndex), [1, 2]);
+  assert.equal(other.usageReport().draft.requests, 7); assert.ok(other.state().draftMs > failedMs);
+});
+
+test("提纲变化会作废旧部分及其本轮统计，不把旧部分并入新初稿", async () => {
+  const x = await partialFailure(), saved = structuredClone(x.getSaved());
+  saved.outline.sections[0].paragraphs[0].text += "；提纲已经修改";
+  const other = createDraft({ model: createMockCardModel({}), clock: x.clock, hasKey: () => true, getTopic: () => topic, getQuotes: () => quotes, store: { save: async () => {}, load: async () => saved } });
+  await other.load();
+  assert.equal(other.state().draftParts.length, 0); assert.equal(other.state().draftBase, null);
+  assert.equal(other.state().draftUsage, null); assert.equal(other.state().draftMs, null); assert.equal(other.state().draft, null);
+});
+
 test("写初稿请求使用600秒超时；超时最终失败仍可重试且不重复提纲", async () => {
   const x = setup({ byPhase: { draft: "timeout" } }); await outlineReady(x);
   await writeDone(x);
   assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED);
   assert.equal(x.flow.state().fail.kind, "timeout"); assert.match(x.flow.state().fail.message, /600 秒/);
   assert.equal(x.model.calls.filter(c => c.phase === "draft").length, 4);
+  assert.ok(x.model.calls.filter(c => c.phase === "draft").every(c => c.request.meta.sectionIndex === 0));
   assert.equal(x.model.calls.filter(c => c.phase === "outline").length, 1);
   assert.ok(x.flow.state().outline);
 });
