@@ -1,4 +1,4 @@
-/* 开发自测：提纲编辑、初稿核对、重试、恢复与 600 秒超时。v0.1。 */
+/* 开发自测：提纲编辑、初稿核对、重试、恢复、600 秒超时与 ER42 无 Key 状态。v0.2。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDraft, parseDraft, parseOutline, buildOutlineRequest, buildDraftRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
@@ -71,13 +71,26 @@ test("Q不存在或不匹配只去引用并句子标未核实；超过3句顶部
 test("写初稿失败保留提纲，重试不重复出提纲；新建和刷新恢复；无Key禁用", async () => {
   const x = setup({ byPhase: { draft: "error" } }, true); await outlineReady(x);
   const outline = JSON.stringify(x.flow.state().outline), outlineCalls = x.model.calls.filter(c => c.phase === "outline").length;
+  x.config.hasKey = false;
+  assert.equal(x.flow.canWrite().ok, false); assert.equal(x.flow.canWrite().reason, "先回到设置那一步填好 Key");
+  let callCount = x.model.calls.length; assert.equal((await x.flow.write()).ok, false); assert.equal(x.model.calls.length, callCount);
+  assert.equal(JSON.stringify(x.flow.state().outline), outline);
+  x.config.hasKey = true; assert.equal(x.flow.canWrite().ok, true);
   await writeDone(x);
   assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED); assert.equal(JSON.stringify(x.flow.state().outline), outline);
   x.model.calls.filter(c => c.phase === "draft").forEach(c => assert.equal(c.scenario, "error"));
-  x.config.byPhase.draft = "";
+  x.config.hasKey = false;
+  assert.equal(x.flow.canRetry().ok, false); assert.equal(x.flow.canRetry().reason, "先回到设置那一步填好 Key");
+  callCount = x.model.calls.length; assert.equal(x.flow.retry().ok, false); assert.equal(x.model.calls.length, callCount);
+  assert.equal(JSON.stringify(x.flow.state().outline), outline);
+  x.config.hasKey = true; assert.equal(x.flow.canRetry().ok, true);
+  x.config.byPhase.draft = "draft-unverified";
   x.flow.retry(); await x.clock.runAll(); await x.flow.whenIdle();
-  assert.equal(x.flow.state().phase, DRAFT_PHASE.DONE);
+  assert.equal(x.flow.state().phase, DRAFT_PHASE.DONE); assert.equal(x.flow.state().draft.unverifiedCount, 4);
   assert.equal(x.model.calls.filter(c => c.phase === "outline").length, outlineCalls);
+  const unverified = JSON.stringify(x.flow.state().draft);
+  x.config.hasKey = false; assert.equal(x.flow.canRetry().reason, "先回到设置那一步填好 Key"); assert.equal(JSON.stringify(x.flow.state().draft), unverified);
+  x.config.hasKey = true; assert.equal(JSON.stringify(x.flow.state().draft), unverified);
   const loaded = setup({}, true); await loaded.flow.load();
   assert.equal(loaded.flow.state().phase, DRAFT_PHASE.IDLE, "另一个存储只恢复它自己的状态");
   const noKey = setup({ hasKey: false }); assert.equal(noKey.flow.select(topic).ok, false); assert.match(noKey.flow.select(topic).reason, /填好 Key/);

@@ -1,4 +1,4 @@
-/* 第7步真实浏览器主链：管理、检索、提纲、初稿、恢复与导出。v0.1。 */
+/* 第7步真实浏览器主链：管理、检索、提纲、初稿、恢复、导出与 ER42 无 Key 界面。v0.2。 */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -25,8 +25,21 @@ export async function runStep7(page, env) {
   async function idbDraftPhase(phase) {
     return page.waitFor("(async function(){var db=await new Promise(function(res,rej){var q=indexedDB.open('fgm.v1');q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}});var row=await new Promise(function(res,rej){var q=db.transaction('state').objectStore('state').get('draft');q.onsuccess=function(){res(q.result)};q.onerror=function(){rej(q.error)}});db.close();return row&&row.v.phase===" + JSON.stringify(phase) + ";})()", 10000, 100);
   }
+  async function clearKeyFromDraft(phase) {
+    await click('#stepper li[data-n="1"]', "window.fgm.getState().step === 1");
+    await page.click('[data-act="keyClear"]'); await wait("document.getElementById('modal').classList.contains('on')");
+    await page.click('#modalBox [data-mact="1"]'); await wait("window.fgm.getState().settings.hasKey === false");
+    await click("#btnExportTop", "window.fgm.getState().step === 7");
+    await wait("window.fgm.getDraft().phase === " + JSON.stringify(phase));
+  }
+  async function restoreKeyToDraft(phase) {
+    await click('#stepper li[data-n="1"]', "window.fgm.getState().step === 1");
+    await page.type("#keyIn", "mock-key-123456"); await wait("window.fgm.getState().settings.hasKey === true");
+    await click("#btnExportTop", "window.fgm.getState().step === 7");
+    await wait("window.fgm.getDraft().phase === " + JSON.stringify(phase));
+  }
 
-  check("第7步开发入口版本为 step7-v0.1", await page.eval("window.fgm.version === 'step7-v0.1'"));
+  check("第7步开发入口版本为 step7-v0.2", await page.eval("window.fgm.version === 'step7-v0.2'"));
   await resetToStep2(page); await setMock(page, { file: "", global: "", delay: "0" });
   const files = await upload(page, samples, ["N17", "N06", "A9", "A3", "W07"]);
   await page.click("#btnLib"); await wait("document.getElementById('drawer').classList.contains('on') && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 5000);
@@ -126,16 +139,32 @@ export async function runStep7(page, env) {
   check("提纲可删段、同部分调序、换文献，且当前仍可确认", (await page.eval("window.fgm.getDraft().phase")) === "outline-ready" && replace.value !== null && await page.eval("!document.querySelector('[data-act=\"draftWrite\"]').disabled"));
   await page.shot("69-step7-outline.png");
 
+  let outlineBefore = JSON.stringify(await page.eval("window.fgm.getDraft().outline"));
+  await clearKeyFromDraft("outline-ready");
+  check("ER42：已有提纲后清 Key，写全文不可点并显示设置提示，提纲不变", await page.eval("document.querySelector('[data-act=\"draftWrite\"]').disabled") && has(await text(page, "#step7"), "先回到设置那一步填好 Key") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
+  await restoreKeyToDraft("outline-ready");
+  check("ER42：恢复 Key 后写全文可点，已有提纲不变", await page.eval("!document.querySelector('[data-act=\"draftWrite\"]').disabled") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
+
   const outlineCalls = await page.eval("window.fgm.modelCalls().filter(c=>c.phase==='outline').length");
   await setPhase("draft", "error"); await setMock(page, { delay: "0" });
   await page.click('[data-act="draftWrite"]'); await wait("window.fgm.getDraft().phase === 'draft-failed'", 30000);
   check("写初稿失败有说明和重试，提纲保留且没有重复出提纲", has(await text(page, "#draftError"), "重试") && (await page.eval("window.fgm.getDraft().outline !== null")) && (await page.eval("window.fgm.modelCalls().filter(c=>c.phase==='outline').length")) === outlineCalls);
+  await clearKeyFromDraft("draft-failed");
+  check("ER42：写作失败后清 Key，重试不可点并显示设置提示，提纲不变", await page.eval("document.querySelector('[data-act=\"draftRetry\"]').disabled") && has(await text(page, "#draftError"), "先回到设置那一步填好 Key") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
+  await page.shotRect("#draftWork", "72-step7-no-key.png");
+  await restoreKeyToDraft("draft-failed");
+  check("ER42：恢复 Key 后失败重试可点，已有提纲不变", await page.eval("!document.querySelector('[data-act=\"draftRetry\"]').disabled") && JSON.stringify(await page.eval("window.fgm.getDraft().outline")) === outlineBefore);
   await setPhase("draft", "draft-unverified"); await page.click('[data-act="draftRetry"]'); await wait("window.fgm.getDraft().phase === 'done'", 30000);
   draft = await page.eval("window.fgm.getDraft()");
   check("初稿三部分、各至少3处双编号、每段200至400字，模拟标识与规定提醒齐全", draft.draft.sections.length === 3 && draft.draft.sections.every(s => s.paragraphs.flatMap(p=>p.sentences).filter(x=>x.citation).length >= 3 && s.paragraphs.every(p=>{const n=Array.from(p.sentences.map(x=>x.text).join("")).length;return n>=200&&n<=400;})) && has(await text(page, "#step7"), "AI 生成草稿，仅供参考，须经作者核实与改写") && has(await text(page, "#step7"), "初稿能否用于提交，以所在学校的规定为准") && has(await text(page, "#step7"), "AI 生成") && has(await text(page, "#step7"), "模拟"));
   check("Q不匹配去掉引用、整句保留未核实；超过3句顶部原句提示，不整篇重写", draft.draft.unverifiedCount === 4 && has(await text(page, "#topMsg"), "有 4 句没有找到出处，请逐句核对") && (await page.eval("document.querySelectorAll('#draftResult .st.bad').length")) === 4);
   check("删掉的提纲段没有进入初稿；写完全文后显示实际用量和费用", draft.draft.sections[0].paragraphs.every(p=>p.id!=="s1-p2") && has(await text(page, "#draftUsage"), "实际用量") && has(await text(page, "#draftUsage"), "费用："));
   await page.shotRect("#draftResult", "70-step7-draft.png");
+  const unverifiedBefore = JSON.stringify(await page.eval("window.fgm.getDraft().draft"));
+  await clearKeyFromDraft("done");
+  check("ER42：已有未核实初稿清 Key 后结果和4句标记不丢", await page.eval("document.querySelector('[data-act=\"draftWrite\"]').disabled") && has(await text(page, "#step7"), "先回到设置那一步填好 Key") && JSON.stringify(await page.eval("window.fgm.getDraft().draft")) === unverifiedBefore && (await page.eval("document.querySelectorAll('#draftResult .st.bad').length")) === 4);
+  await restoreKeyToDraft("done");
+  check("ER42：恢复 Key/设置后未核实初稿仍原样保留", JSON.stringify(await page.eval("window.fgm.getDraft().draft")) === unverifiedBefore && (await page.eval("document.querySelectorAll('#draftResult .st.bad').length")) === 4);
   await page.click('#draftResult .citation'); await wait("window.fgm.getState().readerOpen && !!document.querySelector('#pageView canvas')", 30000);
   const citationState = (await st(page)).reader;
   check("初稿双编号引用实际回到对应证据页", citationState.fileId && citationState.page >= 1 && citationState.quote && citationState.verified);

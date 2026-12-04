@@ -1,4 +1,4 @@
-/* 提纲与初稿流程、核对、估算和恢复。v0.1（TB405、TB406；P20、P22、P38、P42、P45、P48）。 */
+/* 提纲与初稿流程、核对、估算和恢复。v0.2（TB405、TB406、ER42；P20、P22、P38、P42、P45、P48）。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese } from "./card-parse.js";
 import { codeOf } from "./analysis-prompt.js";
@@ -249,8 +249,13 @@ export function createDraft(options = {}) {
       S.phase = DRAFT_PHASE.DRAFT_FAILED; S.fail = draftFailure(e); emit("draft-failed", { message: S.fail.message }); await persist(); return { ok: false, reason: S.fail.message };
     }
   }
-  function retry() {
+  function canRetry() {
     if (!options.hasKey()) return bad("先回到设置那一步填好 Key");
+    if ((S.phase === DRAFT_PHASE.OUTLINE_FAILED && topicNow()) || S.phase === DRAFT_PHASE.DRAFT_FAILED) return { ok: true };
+    return bad("现在不需要重试");
+  }
+  function retry() {
+    const allowed = canRetry(); if (!allowed.ok) return allowed;
     if (S.phase === DRAFT_PHASE.OUTLINE_FAILED && topicNow()) { S.phase = DRAFT_PHASE.OUTLINE_RUNNING; S.phaseStartedAt = Date.now(); S.fail = null; emit("outline-retry", {}); makeOutline(topicNow()); return { ok: true, step: "outline" }; }
     if (S.phase === DRAFT_PHASE.DRAFT_FAILED) { write(); return { ok: true, step: "draft" }; }
     return bad("现在不需要重试");
@@ -261,7 +266,8 @@ export function createDraft(options = {}) {
   }
   const flow = {
     select, write, retry, reset, removeParagraph, moveParagraph, replaceDocument,
-    canWrite() { if (!S.outline || S.phase !== DRAFT_PHASE.OUTLINE_READY) return bad(S.phase === DRAFT_PHASE.DRAFT_RUNNING ? "正在写初稿" : "请先出提纲"); return validateOutline(S.outline, topicNow()); },
+    canWrite() { if (!options.hasKey()) return bad("先回到设置那一步填好 Key"); if (!S.outline || S.phase !== DRAFT_PHASE.OUTLINE_READY) return bad(S.phase === DRAFT_PHASE.DRAFT_RUNNING ? "正在写初稿" : "请先出提纲"); return validateOutline(S.outline, topicNow()); },
+    canRetry,
     estimate() { return estimateDraft(S.outline, typeof options.prices === "function" ? options.prices() : options.prices); },
     usageReport() { return { ...usageWithCost(S.usage, typeof options.prices === "function" ? options.prices() : options.prices), outline: S.outlineUsage, draft: S.draftUsage, outlineMs: S.outlineMs, draftMs: S.draftMs }; },
     hasContent() { return !!(S.outline || S.draft); },
