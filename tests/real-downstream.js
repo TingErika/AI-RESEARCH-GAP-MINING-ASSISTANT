@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：复用已保存真实候选的独立真实下游核心流程；只请求提纲与初稿，不重跑分析，不连接第7屏UI。 */
+/* v0.2（2026-12-04）：对 step7-v0.3 提示修复复测同一真实候选；只请求提纲与初稿，独立保存 v0.2 证据，不连接第7屏UI。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,12 +7,13 @@ import { startServer, launch, PROJECT_DIR } from "./drive.js";
 import { readKeyFile, scrub } from "../tools/vendor-check/check.js";
 import { inspectDocx } from "./step6-docx-check.js";
 
-const OUT = path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.1");
+const OUT = path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.2");
 const SOURCE = path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.2", "run-01", "summary.json");
 const HISTORY = [
   path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.1", "summary.json"),
   path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.2", "run-01", "summary.json"),
   path.join(PROJECT_DIR, "tests", "evidence", "real-e2e-v0.2", "run-02", "summary.json"),
+  path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.1", "summary.json"),
 ];
 const TOTAL_LIMIT = 0.8;
 const PRIOR_SPENT = HISTORY.reduce((sum, file) => sum + Number(JSON.parse(fs.readFileSync(file, "utf8")).actualUsage?.spentYuan || 0), 0);
@@ -81,12 +82,14 @@ async function main() {
   if (!Array.isArray(topicList) || topicList.length !== 5) throw new Error("真实 run-01 候选不是已保存的 5 个完整对象");
   const topic = topicList[0], topicCompact = JSON.stringify(topic), topicPretty = JSON.stringify(topic, null, 2) + "\n";
   if (!topic?.id || !topic.title || !Array.isArray(topic.quotes) || !topic.quotes.length) throw new Error("真实候选缺 quotes 或必填字段");
+  const previousTopic = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, "tests", "evidence", "real-downstream-v0.1", "selected-topic.json"), "utf8"));
+  if (JSON.stringify(previousTopic) !== topicCompact) throw new Error("本次候选与真实下游 v0.1 的 c1 不一致");
   writeSafe(path.join(OUT, "selected-topic.json"), topicPretty);
   const result = {
-    version: "real-downstream-test-v0.1", startedAt: new Date().toISOString(), implementation: "2413e81a2e434bebb2b64317c19ae38faad2e448",
+    version: "real-downstream-test-v0.2", startedAt: new Date().toISOString(), implementation: "0c83ad7d82c2855dd4aca44ab367d547b7918ffc", implementationVersion: "step7-v0.3",
     scope: "真实下游核心流程：复用已保存真实 run-01 候选，直接调用产品 createDraft；不是第7屏UI，也不是同一次不中断完整E2E",
     sameUninterruptedE2E: false, actualSeventhScreenUI: false,
-    source: { file: "tests/evidence/real-e2e-v0.2/run-01/summary.json", sha256: sha256(sourceBytes), candidateIndex: 0, candidateId: topic.id, title: topic.title, compactSha256: sha256(topicCompact), quoteIds: topic.quotes.map(q => q.id), quoteVerified: topic.quotes.map(q => q.verified) },
+    source: { file: "tests/evidence/real-e2e-v0.2/run-01/summary.json", sha256: sha256(sourceBytes), candidateIndex: 0, candidateId: topic.id, title: topic.title, compactSha256: sha256(topicCompact), quoteIds: topic.quotes.map(q => q.id), quoteVerified: topic.quotes.map(q => q.verified), sameAsRealDownstreamV01: true },
     budget: { priorSpentYuan: PRIOR_SPENT, runLimitYuan: LIMIT, totalLimitYuan: TOTAL_LIMIT }, stages: {}, outcome: "not-run",
   };
   let server = null, browser = null, p = null, cdp = null;
@@ -116,10 +119,10 @@ async function main() {
       window.__realDownstream={flow,model,topic,sourceCompact,events};
       window.__realDownstreamMeter.stage='outline';
       const selectResult=flow.select(topic);
-      return {selectResult,state:flow.snapshot(),topicUnchanged:JSON.stringify(topic)===sourceCompact,modelProvider:model.provider,modelName:model.model};
+      return {selectResult,state:flow.snapshot(),topicUnchanged:JSON.stringify(topic)===sourceCompact,modelProvider:model.provider,modelName:model.model,appVersion:window.fgm.version};
     })()`);
     result.stages.select = { ...selected, driverStartedAt: new Date(outlineStarted).toISOString() };
-    if (!selected?.selectResult?.ok || !selected.topicUnchanged || selected.modelProvider !== "deepseek") throw new Error("真实候选 select 未成功或候选被改变");
+    if (!selected?.selectResult?.ok || !selected.topicUnchanged || selected.modelProvider !== "deepseek" || selected.appVersion !== "step7-v0.3") throw new Error("真实候选 select 未成功、候选被改变或被测页面版本不符");
     log("已原样 select 真实候选；只启动提纲请求");
     const outlined = await p.waitFor("['outline-ready','outline-failed'].includes(window.__realDownstream.flow.state().phase)", 900000);
     const outlineState = await p.eval("window.__realDownstream.flow.snapshot()");
@@ -129,6 +132,7 @@ async function main() {
       result.productFailure = { stage: "outline", phase: outlineState.phase, fail: outlineState.fail };
       throw new Error("真实提纲失败：" + safeText(outlineState.fail?.message || "见原始状态"));
     }
+    writeSafe(path.join(OUT, "outline.json"), outlineState.outline);
     const canWrite = await p.eval("window.__realDownstream.flow.canWrite()");
     if (!canWrite?.ok) throw new Error("真实提纲确认时不可写：" + safeText(canWrite?.reason || "未知原因"));
 
@@ -142,6 +146,7 @@ async function main() {
       result.productFailure = { stage: "draft", phase: draftState.phase, fail: draftState.fail, writeResult };
       throw new Error("真实初稿失败：" + safeText(draftState.fail?.message || writeResult?.reason || "见原始状态"));
     }
+    writeSafe(path.join(OUT, "draft.json"), draftState.draft);
 
     const generated = await p.eval(`(async()=>{
       const {flow,topic,sourceCompact}=window.__realDownstream;
