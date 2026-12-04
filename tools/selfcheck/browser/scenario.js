@@ -1,4 +1,4 @@
-/* 浏览器自测的场景（v0.13，第 7 步 ER42 回归）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+/* 浏览器自测的场景（v0.14，第 7 步，同步 step7-v0.3）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
@@ -1130,7 +1130,7 @@ export async function run(page, env) {
       for (let i = 0; i < 30; i++) { if (page.dialogs().some(d => d.type === "beforeunload")) { await page.handleDialog(false); await page.wait(150); console.log("P 取消离开后 IndexedDB：" + JSON.stringify(await readSavedRunP())); return true; } await page.wait(100); }
       return false;
     };
-    check("第 7 步版本为 step7-v0.2", await page.eval("window.fgm.version === 'step7-v0.2'"));
+    check("第 7 步版本为 step7-v0.3", await page.eval("window.fgm.version === 'step7-v0.3'"));
     await resetToStep2(page); await clearPhasesP(); await setMock(page, { file: "", global: "", delay: "0" });
     await upload(page, samples, ["A3", "N06", "W01", "W07"]);
     await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);

@@ -1,4 +1,4 @@
-/* 开发自测：提纲编辑、初稿核对、重试、恢复、600 秒超时与 ER42 无 Key 状态。v0.2。 */
+/* 开发自测：提纲编辑、初稿核对、重试、恢复、600 秒超时、ER42 与真实长度失败后的提示词回归。v0.3。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDraft, parseDraft, parseOutline, buildOutlineRequest, buildDraftRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
@@ -94,6 +94,18 @@ test("写初稿失败保留提纲，重试不重复出提纲；新建和刷新�
   const loaded = setup({}, true); await loaded.flow.load();
   assert.equal(loaded.flow.state().phase, DRAFT_PHASE.IDLE, "另一个存储只恢复它自己的状态");
   const noKey = setup({ hasKey: false }); assert.equal(noKey.flow.select(topic).ok, false); assert.match(noKey.flow.select(topic).reason, /填好 Key/);
+});
+
+test("真实长度失败后的提示词明确句数、汉字数和安全边界，200至400字校验不变", async () => {
+  const outline = parseOutline((await createMockCardModel({}).chat(buildOutlineRequest(topic))).content, topic).outline;
+  const request = buildDraftRequest(outline, topic), prompt = request.messages[0].content;
+  for (const expected of ["200 至 400 字", "建议每段写 3 至 5 句", "每句约 70 至 110 个中文汉字", "240 至 360 字", "每句必须有 text、doc、quote", "quote 必须是同一文献的已核实 Q 编号", "不增删段、不改变三部分顺序"]) assert.ok(prompt.includes(expected), expected);
+  const res = await createMockCardModel({}).chat(request);
+  assert.equal(parseDraft(res.content, outline, topic, quotes).ok, true);
+  const value = JSON.parse(res.content);
+  value.sections[0].paragraphs[0].sentences = [{ text: "短".repeat(117), doc: "A1", quote: "Q1" }];
+  const short = parseDraft(JSON.stringify(value), outline, topic, quotes);
+  assert.equal(short.ok, false); assert.equal(short.reason, "每段正文须为 200 至 400 字，当前为 117 字");
 });
 
 test("写初稿请求使用600秒超时；超时最终失败仍可重试且不重复提纲", async () => {

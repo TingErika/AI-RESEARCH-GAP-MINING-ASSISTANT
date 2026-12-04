@@ -1,4 +1,4 @@
-/* 提纲与初稿流程、核对、估算和恢复。v0.2（TB405、TB406、ER42；P20、P22、P38、P42、P45、P48）。 */
+/* 提纲与初稿流程、核对、估算和恢复。v0.3（TB405、TB406、ER42；P20、P22、P38、P42、P45、P48；初稿长度提示明确到句数与汉字数）。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese } from "./card-parse.js";
 import { codeOf } from "./analysis-prompt.js";
@@ -136,7 +136,7 @@ export function buildOutlineRequest(topic) {
 export function buildDraftRequest(outline, topic) {
   const input = { outline, title: topic?.title, evidence: (topic?.quotes || []).filter(q => q.verified !== false).map(q => ({ quote: q.id, doc: codeOf(q.key), docId: q.docId, page: q.page, text: q.quote })) };
   return { messages: [
-    { role: "system", content: "严格按已确认提纲写初稿，不增删段、不改变三部分顺序。每段 200 至 400 字，每段至少两句，每句有 text、doc、quote；doc 只能是这一段提纲允许的文献，quote 必须是同一文献的已核实 Q 编号。三部分各至少 3 处引用。只返回 JSON：{\"sections\":[{\"name\":\"固定名称\",\"paragraphs\":[{\"id\":\"提纲段号\",\"sentences\":[{\"text\":\"\",\"doc\":\"\",\"quote\":\"Q1\"}]}]}]}。" },
+    { role: "system", content: "严格按已确认提纲写初稿，不增删段、不改变三部分顺序。每段 200 至 400 字；为了让长度要求可执行，建议每段写 3 至 5 句，每句约 70 至 110 个中文汉字，并把每段总字数目标控制在 240 至 360 字，给硬性范围留出安全边界。每句必须有 text、doc、quote；doc 只能是这一段提纲允许的文献，quote 必须是同一文献的已核实 Q 编号。三部分各至少 3 处引用。只返回 JSON：{\"sections\":[{\"name\":\"固定名称\",\"paragraphs\":[{\"id\":\"提纲段号\",\"sentences\":[{\"text\":\"\",\"doc\":\"\",\"quote\":\"Q1\"}]}]}]}。" },
     { role: "user", content: "按提纲和证据写初稿（JSON）：" + JSON.stringify(input) },
   ], meta: { phase: "draft", docId: "draft", name: topic?.title || "" }, thinking: false, json: true };
 }
