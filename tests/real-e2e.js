@@ -1,4 +1,4 @@
-/* v0.1（2026-12-04）：独立 Test 的真实 DeepSeek 小样本。只读既有密钥接口；硬上限 0.8 元，不重复改善结果。 */
+/* v0.2（2026-12-04）：独立 Test 的真实 DeepSeek 小样本驱动；修正确认前导航。硬上限 0.8 元，修正后未重跑真实模型。 */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -98,7 +98,9 @@ async function main() {
     const grouped = await p.waitFor("['done','failed'].includes(window.fgm.getAnalysis().grouping.status)", 300000);
     result.stages.grouping = { waited: grouped, analysis: await p.eval("window.fgm.getAnalysis()") };
     if (!grouped || (await p.eval("window.fgm.getAnalysis().grouping.status")) !== "done") throw new Error("真实归类没有完成，未继续生成");
-    await p.eval("document.querySelector('#stepper [data-n=\"4\"]')?.click()");
+    if ((await p.state()).step === 3) await p.jsClick("#btnNext");
+    else await p.eval("document.querySelector('#stepper [data-n=\"4\"]')?.click()");
+    await p.waitFor("window.fgm.getState().step === 4", 10000);
     const can = await p.eval("window.fgm.getAnalysis().canConfirm");
     if (!can.ok) {
       result.stages.generation = { skipped: true, reason: can.reason }; log("按页面规则不能继续：" + can.reason);
