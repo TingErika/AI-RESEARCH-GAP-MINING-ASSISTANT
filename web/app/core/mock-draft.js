@@ -1,4 +1,4 @@
-/* 从真实提纲与证据构造确定性的模拟提纲/初稿。v0.2：支持 sectionIndex 单部分协议并保留整篇兼容。 */
+/* 从真实提纲与证据构造确定性的模拟提纲/初稿。v0.3：支持 sectionIndex/paragraphIndex 单段协议并保留整篇、逐部分兼容。 */
 
 const MARK = "（JSON）：";
 function inputOf(request) {
@@ -26,8 +26,24 @@ function sentenceText(section, paragraph, sentence) {
   return value;
 }
 
+function mockDraftParagraph(request, scenario, input) {
+  const paragraph = input.paragraph, evidence = input.evidence || [], sectionIndex = request.meta.sectionIndex, paragraphIndex = request.meta.paragraphIndex;
+  const value = { id: paragraph.id, sentences: [0, 1, 2].map(local => {
+    const doc = paragraph.docs[local % paragraph.docs.length], q = evidence.find(x => x.doc === doc);
+    let quote = q?.quote || "Q999";
+    if (scenario === "invalid-ref" && local === 0) return { text: sentenceText(input.section.name, paragraph.id, local + 1), doc: "W99", quote };
+    if (scenario === "draft-q-mismatch" && sectionIndex === 0 && paragraphIndex === 0 && local === 0) quote = "Q999";
+    if (scenario === "draft-unverified" && sectionIndex > 0 && paragraphIndex === 0 && local < 2) quote = "Q999";
+    return { text: sentenceText(input.section.name, paragraph.id, local + 1), doc, quote };
+  }) };
+  if (scenario === "invalid-missing") delete value.sentences;
+  return JSON.stringify({ paragraph: value });
+}
+
 export function mockDraft(request, scenario = "") {
-  const input = inputOf(request), outline = input.outline || (input.section ? { sections: [input.section] } : { sections: [] }), evidence = input.evidence || [];
+  const input = inputOf(request);
+  if (Number.isInteger(request?.meta?.paragraphIndex) && request?.meta?.paragraphId) return mockDraftParagraph(request, scenario, input);
+  const outline = input.outline || (input.section ? { sections: [input.section] } : { sections: [] }), evidence = input.evidence || [];
   const requestedIndex = Number.isInteger(request?.meta?.sectionIndex) ? request.meta.sectionIndex : null;
   let sentenceNumber = 0, changedRef = false;
   const sections = outline.sections.map((section, sectionIndex) => {

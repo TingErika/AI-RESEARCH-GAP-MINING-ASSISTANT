@@ -1,4 +1,4 @@
-/* 提纲与初稿流程、核对、估算和恢复。v0.4（TB405、TB406、ER42；逐部分生成、校验、保存与续写；P20、P22、P38、P42、P45、P48）。 */
+/* 提纲与初稿流程、核对、估算和恢复。v0.5（TB405、TB406、ER42；逐段生成、校验、保存与续写；P20、P22、P38、P42、P45、P48）。 */
 
 import { extractJson, looksLikeRefusal, isSimplifiedChinese } from "./card-parse.js";
 import { codeOf } from "./analysis-prompt.js";
@@ -80,10 +80,33 @@ export function parseOutline(content, topic) {
   return valid.ok ? { ok: true, outline } : valid;
 }
 
-function parseDraftSections(rawSections, outline, topic, allQuotes, sectionIndex = null) {
+function parseDraftParagraphData(p, wanted, topic, allQuotes) {
   const knownDocs = new Map(topicDocs(topic).map(d => [d.code, d]));
   const allDocs = new Map((allQuotes || []).map(q => [codeOf(q.key), { id: q.docId, code: codeOf(q.key), key: q.key }]));
   const quoteById = new Map((allQuotes || []).map(q => [q.id, q]));
+  if (p?.id !== wanted.id || !Array.isArray(p.sentences) || !p.sentences.length) return bad("初稿段落编号或 sentences 格式不正确");
+  const allowed = new Set(wanted.docs), sentences = [];
+  let chars = 0, unverifiedCount = 0;
+  for (const rawSentence of p.sentences) {
+    const body = text(rawSentence?.text), docCode = text(rawSentence?.doc), quoteId = text(rawSentence?.quote);
+    if (!body || !docCode || !quoteId) return bad("缺了必填的项：text/doc/quote");
+    if (!isSimplifiedChinese(body)) return bad("该用中文的地方不是简体中文");
+    chars += Array.from(body).length;
+    const doc = knownDocs.get(docCode);
+    const q = quoteById.get(quoteId);
+    const valid = !!doc && allowed.has(docCode) && !!q && q.verified !== false && q.docId === doc.id;
+    if (!allDocs.has(docCode)) {
+      /* 清单外编号是模型内容不合格；已纳入但不被该段允许的，按这一句的出处核对处理。 */
+      return bad("引用了本次清单里没有的文献：" + docCode);
+    }
+    if (!valid) unverifiedCount++;
+    sentences.push({ text: body, verified: valid, citation: valid ? { docId: doc.id, doc: docCode, quote: q.id, page: q.page, text: q.quote } : null });
+  }
+  if (chars < 200 || chars > 400) return bad("每段正文须为 200 至 400 字，当前为 " + chars + " 字");
+  return { ok: true, paragraph: { id: wanted.id, text: wanted.text, sentences }, citations: p.sentences.length, unverifiedCount };
+}
+
+function parseDraftSections(rawSections, outline, topic, allQuotes, sectionIndex = null) {
   const sections = [];
   let unverifiedCount = 0;
   for (const [j, raw] of rawSections.entries()) {
@@ -92,28 +115,9 @@ function parseDraftSections(rawSections, outline, topic, allQuotes, sectionIndex
     const paragraphs = [];
     let sectionCitations = 0;
     for (const [j, p] of raw.paragraphs.entries()) {
-      const wanted = expected.paragraphs[j];
-      if (p?.id !== wanted.id || !Array.isArray(p.sentences) || !p.sentences.length) return bad("初稿段落编号或 sentences 格式不正确");
-      sectionCitations += p.sentences.length;
-      const allowed = new Set(wanted.docs), sentences = [];
-      let chars = 0;
-      for (const rawSentence of p.sentences) {
-        const body = text(rawSentence?.text), docCode = text(rawSentence?.doc), quoteId = text(rawSentence?.quote);
-        if (!body || !docCode || !quoteId) return bad("缺了必填的项：text/doc/quote");
-        if (!isSimplifiedChinese(body)) return bad("该用中文的地方不是简体中文");
-        chars += Array.from(body).length;
-        const doc = knownDocs.get(docCode);
-        const q = quoteById.get(quoteId);
-        const valid = !!doc && allowed.has(docCode) && !!q && q.verified !== false && q.docId === doc.id;
-        if (!allDocs.has(docCode)) {
-          /* 清单外编号是模型内容不合格；已纳入但不被该段允许的，按这一句的出处核对处理。 */
-          return bad("引用了本次清单里没有的文献：" + docCode);
-        }
-        if (!valid) unverifiedCount++;
-        sentences.push({ text: body, verified: valid, citation: valid ? { docId: doc.id, doc: docCode, quote: q.id, page: q.page, text: q.quote } : null });
-      }
-      if (chars < 200 || chars > 400) return bad("每段正文须为 200 至 400 字，当前为 " + chars + " 字");
-      paragraphs.push({ id: wanted.id, text: wanted.text, sentences });
+      const parsed = parseDraftParagraphData(p, expected.paragraphs[j], topic, allQuotes);
+      if (!parsed.ok) return parsed;
+      sectionCitations += parsed.citations; unverifiedCount += parsed.unverifiedCount; paragraphs.push(parsed.paragraph);
     }
     if (sectionCitations < 3) return bad(expected.name + "至少要有 3 处带编号的引用");
     sections.push({ id: expected.id, name: expected.name, paragraphs });
@@ -136,6 +140,18 @@ export function parseDraftSection(content, outline, topic, allQuotes, sectionInd
   if (!value.section || typeof value.section !== "object" || Array.isArray(value.section)) return bad("缺了必填的项：section");
   const parsed = parseDraftSections([value.section], outline, topic, allQuotes, sectionIndex);
   return parsed.ok ? { ok: true, section: parsed.sections[0], unverifiedCount: parsed.unverifiedCount } : parsed;
+}
+
+export function parseDraftParagraph(content, outline, topic, allQuotes, sectionIndex, paragraphIndex, priorCitations = 0) {
+  const { value, error } = readObject(content);
+  if (error) return bad(error);
+  const section = outline.sections[sectionIndex], wanted = section?.paragraphs[paragraphIndex];
+  if (!Number.isInteger(sectionIndex) || !Number.isInteger(paragraphIndex) || !wanted) return bad("初稿段落编号不正确");
+  if (!value.paragraph || typeof value.paragraph !== "object" || Array.isArray(value.paragraph)) return bad("缺了必填的项：paragraph");
+  const parsed = parseDraftParagraphData(value.paragraph, wanted, topic, allQuotes);
+  if (!parsed.ok) return parsed;
+  if (paragraphIndex === section.paragraphs.length - 1 && priorCitations + parsed.citations < 3) return bad(section.name + "至少要有 3 处带编号的引用");
+  return { ok: true, paragraph: parsed.paragraph, unverifiedCount: parsed.unverifiedCount };
 }
 
 export function buildOutlineRequest(topic) {
@@ -165,6 +181,18 @@ export function buildDraftSectionRequest(outline, topic, sectionIndex) {
     { role: "system", content: "只写已确认提纲的第 " + (sectionIndex + 1) + " 部分「" + section.name + "」，不要写其它部分。严格按该部分提纲写，不增删段、不改变段落顺序。每段 200 至 400 字；建议每段写 3 至 5 句，每句约 70 至 110 个中文汉字，并把每段总字数目标控制在 240 至 360 字，给硬性范围留出安全边界，提交前逐段检查。每句必须有 text、doc、quote；doc 只能是该段提纲允许的文献，quote 必须是同一文献的已核实 Q 编号。本部分至少 3 处引用。只返回 JSON：{\"section\":{\"name\":\"固定名称\",\"paragraphs\":[{\"id\":\"提纲段号\",\"sentences\":[{\"text\":\"\",\"doc\":\"\",\"quote\":\"Q1\"}]}]}}。" },
     { role: "user", content: "只写提纲第 " + (sectionIndex + 1) + " 部分（JSON）：" + JSON.stringify(input) },
   ], meta: { phase: "draft", docId: "draft", name: topic?.title || "", sectionIndex }, thinking: false, json: true };
+}
+
+export function buildDraftParagraphRequest(outline, topic, sectionIndex, paragraphIndex) {
+  const section = outline.sections[sectionIndex], paragraph = section?.paragraphs[paragraphIndex];
+  if (!section || !paragraph || !Number.isInteger(sectionIndex) || !Number.isInteger(paragraphIndex)) throw new RangeError("初稿段落编号不正确");
+  const allowed = new Set(paragraph.docs);
+  const evidence = (topic?.quotes || []).filter(q => q.verified !== false && allowed.has(codeOf(q.key))).map(q => ({ quote: q.id, doc: codeOf(q.key), docId: q.docId, page: q.page, text: q.quote }));
+  const input = { sectionIndex, paragraphIndex, paragraphId: paragraph.id, title: topic?.title, question: topic?.question, gap: topic?.gap?.text, section: { id: section.id, name: section.name }, paragraph, evidence };
+  return { messages: [
+    { role: "system", content: "只写已确认提纲第 " + (sectionIndex + 1) + " 部分「" + section.name + "」的这一段，段号 " + paragraph.id + "，不要写其它段或其它部分。正文 200 至 400 字，总字数目标 240 至 320 字；建议写 3 至 4 句，每句约 70 至 110 个中文汉字，提交前自行逐句和总字数计数。每句必须有 text、doc、quote；doc 只能是本段提纲允许的文献，quote 必须是同一文献的已核实 Q 编号。若本部分只有这一段，本段至少 3 处编号引用。只返回 JSON：{\"paragraph\":{\"id\":\"提纲段号\",\"sentences\":[{\"text\":\"\",\"doc\":\"\",\"quote\":\"Q1\"}]}}。" },
+    { role: "user", content: "只写当前这一段（JSON）：" + JSON.stringify(input) },
+  ], meta: { phase: "draft", docId: "draft", name: topic?.title || "", sectionIndex, paragraphIndex, paragraphId: paragraph.id }, thinking: false, json: true };
 }
 
 export function estimateDraft(outline, prices) {
@@ -273,12 +301,25 @@ export function createDraft(options = {}) {
     S.phase = DRAFT_PHASE.DRAFT_RUNNING; S.phaseStartedAt = Date.now(); S.fail = null; emit("draft-started", {}); await persist();
     try {
       for (let sectionIndex = 0; sectionIndex < DRAFT_SECTIONS.length; sectionIndex++) {
-        const id = S.outline.sections[sectionIndex].id;
-        if (S.draftParts.some(s => s.id === id)) continue;
-        const parsed = await request("draft", buildDraftSectionRequest(S.outline, topicNow(), sectionIndex), content => parseDraftSection(content, S.outline, topicNow(), options.getQuotes(), sectionIndex));
-        S.draftParts.push(parsed.section); emit("draft-part-done", { sectionIndex, completed: S.draftParts.length }); await persist();
+        const expected = S.outline.sections[sectionIndex];
+        let savedSection = S.draftParts.find(s => s.id === expected.id);
+        for (let paragraphIndex = 0; paragraphIndex < expected.paragraphs.length; paragraphIndex++) {
+          const wanted = expected.paragraphs[paragraphIndex];
+          if (savedSection?.paragraphs.some(p => p.id === wanted.id)) continue;
+          const priorCitations = savedSection?.paragraphs.reduce((n, p) => n + p.sentences.length, 0) || 0;
+          const parsed = await request("draft", buildDraftParagraphRequest(S.outline, topicNow(), sectionIndex, paragraphIndex), content => parseDraftParagraph(content, S.outline, topicNow(), options.getQuotes(), sectionIndex, paragraphIndex, priorCitations));
+          if (!savedSection) { savedSection = { id: expected.id, name: expected.name, paragraphs: [] }; S.draftParts.push(savedSection); }
+          savedSection.paragraphs.push(parsed.paragraph);
+          const completed = S.draftParts.reduce((n, s) => n + s.paragraphs.length, 0);
+          emit("draft-paragraph-done", { sectionIndex, paragraphIndex, completed });
+          if (savedSection.paragraphs.length === expected.paragraphs.length) emit("draft-part-done", { sectionIndex, completed: S.draftParts.filter(s => s.paragraphs.length === S.outline.sections.find(x => x.id === s.id)?.paragraphs.length).length });
+          await persist();
+        }
       }
-      const sections = S.outline.sections.map(expected => S.draftParts.find(s => s.id === expected.id));
+      const sections = S.outline.sections.map(expected => {
+        const saved = S.draftParts.find(s => s.id === expected.id);
+        return { id: expected.id, name: expected.name, paragraphs: expected.paragraphs.map(wanted => saved.paragraphs.find(p => p.id === wanted.id)) };
+      });
       const unverifiedCount = sections.reduce((n, section) => n + section.paragraphs.flatMap(p => p.sentences).filter(s => !s.verified).length, 0);
       S.draft = { topicId: S.topicId, title: S.title, sections, unverifiedCount, simulated: options.model.provider === "mock" };
       S.phase = DRAFT_PHASE.DONE; S.fail = null; S.notice = "初稿已生成";

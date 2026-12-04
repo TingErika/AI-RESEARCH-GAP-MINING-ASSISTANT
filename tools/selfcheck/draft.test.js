@@ -1,7 +1,7 @@
-/* 开发自测：提纲编辑、逐部分初稿、断点续写、600 秒超时、ER42 与真实长度失败回归。v0.4。 */
+/* 开发自测：提纲编辑、逐段初稿、段级断点续写、600 秒超时、ER42 与真实长度失败回归。v0.5。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDraft, parseDraft, parseDraftSection, parseOutline, buildOutlineRequest, buildDraftRequest, buildDraftSectionRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
+import { createDraft, parseDraft, parseDraftSection, parseDraftParagraph, parseOutline, buildOutlineRequest, buildDraftRequest, buildDraftSectionRequest, buildDraftParagraphRequest, validateOutline, DRAFT_PHASE, DRAFT_SECTIONS } from "../../web/app/core/draft.js";
 import { createMockCardModel } from "../../web/app/core/mock-cards.js";
 import { createFakeClock, flush } from "./helpers.js";
 import { MOCK_PRICES } from "../../web/app/core/pricing.js";
@@ -20,11 +20,12 @@ function setup(config = {}, withStore = false) {
 }
 async function outlineReady(x) { x.flow.select(topic); await x.clock.runAll(); await x.flow.whenIdle(); assert.equal(x.flow.state().phase, DRAFT_PHASE.OUTLINE_READY, x.flow.state().fail?.message); }
 async function writeDone(x) { const pending = x.flow.write(); await x.clock.runAll(); await pending; await x.flow.whenIdle(); }
+function savedParagraphCount(flow) { return flow.state().draftParts.reduce((n, s) => n + s.paragraphs.length, 0); }
 async function partialFailure() {
-  const x = setup({ scenario: request => request.meta?.phase === "draft" && request.meta?.sectionIndex === 1 ? "invalid-format" : "" }, true);
+  const x = setup({ scenario: request => request.meta?.phase === "draft" && request.meta?.sectionIndex === 1 && request.meta?.paragraphIndex === 1 ? "invalid-format" : "" }, true);
   await outlineReady(x); await writeDone(x);
   assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED);
-  assert.equal(x.flow.state().draft, null); assert.equal(x.flow.state().draftParts.length, 1);
+  assert.equal(x.flow.state().draft, null); assert.equal(x.flow.state().draftParts.length, 2); assert.equal(savedParagraphCount(x.flow), 3);
   return x;
 }
 
@@ -42,7 +43,7 @@ test("正常出提纲再写初稿：三部分、每段200至400字、各至少3�
     assert.ok(sentences.every(x => x.citation && /^Q\d+$/.test(x.citation.quote) && x.citation.doc));
     for (const p of s.paragraphs) { const n = Array.from(p.sentences.map(x => x.text).join("")).length; assert.ok(n >= 200 && n <= 400, String(n)); }
   }
-  const usage = x.flow.usageReport(); assert.equal(usage.requests, 4); assert.equal(usage.draft.requests, 3); assert.ok(usage.costYuan != null); assert.ok(usage.outline && usage.draft);
+  const usage = x.flow.usageReport(); assert.equal(usage.requests, 7); assert.equal(usage.draft.requests, 6); assert.ok(usage.costYuan != null); assert.ok(usage.outline && usage.draft);
 });
 
 test("提纲删段、同部分调序和换文献；删段后初稿不含该段；部分不足2篇不能写", async () => {
@@ -120,6 +121,34 @@ test("逐部分协议每次只返回当前固定部分，沿用原段落、字�
   }
 });
 
+test("逐段协议只发送当前段和该段证据，单段部分仍执行至少3处编号检查", async () => {
+  const outline = parseOutline((await createMockCardModel({}).chat(buildOutlineRequest(topic))).content, topic).outline;
+  for (let sectionIndex = 0; sectionIndex < 3; sectionIndex++) for (let paragraphIndex = 0; paragraphIndex < 2; paragraphIndex++) {
+    const request = buildDraftParagraphRequest(outline, topic, sectionIndex, paragraphIndex), prompt = request.messages[0].content;
+    assert.equal(request.meta.paragraphId, outline.sections[sectionIndex].paragraphs[paragraphIndex].id);
+    for (const expected of ["200 至 400 字", "240 至 320 字", "3 至 4 句", "70 至 110 个中文汉字", "提交前自行逐句和总字数计数"]) assert.ok(prompt.includes(expected), expected);
+    const content = request.messages[1].content, input = JSON.parse(content.slice(content.lastIndexOf("（JSON）：") + "（JSON）：".length));
+    assert.equal(input.paragraph.id, request.meta.paragraphId); assert.equal("paragraphs" in input.section, false);
+    assert.ok(input.evidence.every(q => input.paragraph.docs.includes(q.doc)));
+    const res = await createMockCardModel({}).chat(request), value = JSON.parse(res.content);
+    assert.equal(value.paragraph.id, request.meta.paragraphId); assert.equal("section" in value, false);
+    assert.equal(parseDraftParagraph(res.content, outline, topic, quotes, sectionIndex, paragraphIndex).ok, true);
+  }
+  const request = buildDraftParagraphRequest(outline, topic, 0, 0);
+  for (const scenario of ["invalid-format", "invalid-ref", "invalid-missing"]) {
+    const res = await createMockCardModel({ scenario }).chat(request);
+    assert.equal(parseDraftParagraph(res.content, outline, topic, quotes, 0, 0).ok, false, scenario);
+  }
+  const mismatch = await createMockCardModel({ scenario: "draft-q-mismatch" }).chat(request);
+  const parsedMismatch = parseDraftParagraph(mismatch.content, outline, topic, quotes, 0, 0);
+  assert.equal(parsedMismatch.ok, true); assert.equal(parsedMismatch.unverifiedCount, 1);
+  const one = structuredClone(outline); one.sections[0].paragraphs = one.sections[0].paragraphs.slice(0, 1);
+  const oneRequest = buildDraftParagraphRequest(one, topic, 0, 0), oneValue = JSON.parse((await createMockCardModel({}).chat(oneRequest)).content);
+  oneValue.paragraph.sentences = oneValue.paragraph.sentences.slice(0, 2).map(s => ({ ...s, text: "汉".repeat(100) }));
+  const tooFew = parseDraftParagraph(JSON.stringify(oneValue), one, topic, quotes, 0, 0);
+  assert.equal(tooFew.ok, false); assert.equal(tooFew.reason, "研究背景与意义至少要有 3 处带编号的引用");
+});
+
 test("真实长度失败后的提示词明确句数、汉字数和安全边界，200至400字校验不变", async () => {
   const outline = parseOutline((await createMockCardModel({}).chat(buildOutlineRequest(topic))).content, topic).outline;
   const request = buildDraftRequest(outline, topic), prompt = request.messages[0].content;
@@ -132,22 +161,25 @@ test("真实长度失败后的提示词明确句数、汉字数和安全边界�
   assert.equal(short.ok, false); assert.equal(short.reason, "每段正文须为 200 至 400 字，当前为 117 字");
 });
 
-test("第二部分失败并刷新后，重试只补第二、三部分且累计全部写作用量", async () => {
+test("第二部分第二段失败并刷新后，重试只补后续段且累计全部写作用量", async () => {
   const x = await partialFailure(), first = JSON.stringify(x.flow.state().draftParts[0]);
-  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 0).length, 1);
-  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 1).length, 4);
+  const secondFirst = JSON.stringify(x.flow.state().draftParts[1].paragraphs[0]);
+  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 0).length, 2);
+  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 1 && c.request.meta.paragraphIndex === 0).length, 1);
+  assert.equal(x.model.calls.filter(c => c.phase === "draft" && c.request.meta.sectionIndex === 1 && c.request.meta.paragraphIndex === 1).length, 4);
   const failedUsage = structuredClone(x.flow.usageReport().draft), failedMs = x.flow.state().draftMs;
-  assert.equal(failedUsage.requests, 5); assert.ok(failedMs > 0);
+  assert.equal(failedUsage.requests, 7); assert.ok(failedMs > 0);
   const model = createMockCardModel({ delayMs: 1, sleep: x.clock.sleep, now: x.clock.now });
   const other = createDraft({ model, clock: x.clock, hasKey: () => true, getTopic: () => topic, getQuotes: () => quotes, prices: MOCK_PRICES, store: { save: async () => {}, load: async () => structuredClone(x.getSaved()) } });
   await other.load();
-  assert.equal(other.state().phase, DRAFT_PHASE.DRAFT_FAILED); assert.equal(other.state().draftParts.length, 1); assert.equal(other.state().draft, null);
+  assert.equal(other.state().phase, DRAFT_PHASE.DRAFT_FAILED); assert.equal(savedParagraphCount(other), 3); assert.equal(other.state().draft, null);
   other.retry(); await x.clock.runAll(); await other.whenIdle(); await flush();
   assert.equal(other.state().phase, DRAFT_PHASE.DONE); assert.equal(other.state().draft.sections.length, 3);
   assert.deepEqual(other.state().draft.sections.map(s => s.name), [...DRAFT_SECTIONS]);
   assert.equal(JSON.stringify(other.state().draftParts[0]), first);
-  assert.deepEqual(model.calls.filter(c => c.phase === "draft").map(c => c.request.meta.sectionIndex), [1, 2]);
-  assert.equal(other.usageReport().draft.requests, 7); assert.ok(other.state().draftMs > failedMs);
+  assert.equal(JSON.stringify(other.state().draftParts[1].paragraphs[0]), secondFirst);
+  assert.deepEqual(model.calls.filter(c => c.phase === "draft").map(c => [c.request.meta.sectionIndex, c.request.meta.paragraphIndex]), [[1, 1], [2, 0], [2, 1]]);
+  assert.equal(other.usageReport().draft.requests, 10); assert.ok(other.state().draftMs > failedMs);
 });
 
 test("提纲变化会作废旧部分及其本轮统计，不把旧部分并入新初稿", async () => {
@@ -165,7 +197,7 @@ test("写初稿请求使用600秒超时；超时最终失败仍可重试且不�
   assert.equal(x.flow.state().phase, DRAFT_PHASE.DRAFT_FAILED);
   assert.equal(x.flow.state().fail.kind, "timeout"); assert.match(x.flow.state().fail.message, /600 秒/);
   assert.equal(x.model.calls.filter(c => c.phase === "draft").length, 4);
-  assert.ok(x.model.calls.filter(c => c.phase === "draft").every(c => c.request.meta.sectionIndex === 0));
+  assert.ok(x.model.calls.filter(c => c.phase === "draft").every(c => c.request.meta.sectionIndex === 0 && c.request.meta.paragraphIndex === 0));
   assert.equal(x.model.calls.filter(c => c.phase === "outline").length, 1);
   assert.ok(x.flow.state().outline);
 });

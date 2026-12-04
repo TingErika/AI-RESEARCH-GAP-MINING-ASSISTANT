@@ -1,4 +1,4 @@
-/* 第7屏的提纲编辑与初稿。v0.3（TB405、TB406、ER42；显示逐部分进度）。 */
+/* 第7屏的提纲编辑与初稿。v0.4（TB405、TB406、ER42；显示逐部分/逐段进度）。 */
 
 import { escapeHtml as esc, formatTokens, formatDuration } from "../core/util.js";
 import { aiTag, AI_TAG } from "./analysis-view.js";
@@ -12,6 +12,15 @@ export function createDraftScreen(ctx, { flow }) {
     const seen = new Set(), out = [];
     for (const q of topic?.quotes || []) if (!seen.has(q.docId)) { seen.add(q.docId); out.push({ code: q.code || String(q.key).match(/^[A-Za-z]+\d+/)?.[0] || q.key, name: q.key }); }
     return out;
+  }
+  function paragraphProgress(st) {
+    const total = (st.outline?.sections || []).reduce((n, s) => n + s.paragraphs.length, 0);
+    const saved = (st.draftParts || []).reduce((n, s) => n + s.paragraphs.length, 0);
+    const sections = (st.outline?.sections || []).filter(expected => {
+      const savedSection = st.draftParts?.find(s => s.id === expected.id);
+      return savedSection?.paragraphs.length === expected.paragraphs.length;
+    }).length;
+    return { total, saved, sections };
   }
   function outlineHtml() {
     const st = flow.state(); if (!st.outline) return "";
@@ -48,12 +57,12 @@ export function createDraftScreen(ctx, { flow }) {
     return h;
   }
   function render() {
-    const st = flow.state(), retry = st.fail ? flow.canRetry() : null;
+    const st = flow.state(), retry = st.fail ? flow.canRetry() : null, progress = paragraphProgress(st);
     let h = '<section id="draftWork"><h2 class="sub">提纲与初稿</h2>';
     if (st.notice) h += '<div class="box blue" id="draftNotice">' + esc(st.notice) + '</div>';
     if (st.phase === DRAFT_PHASE.IDLE) h += '<div class="box gray">还没有选择候选选题。可以回到「看选题」先出提纲；不选题也可以只导出当前报告。</div>';
     if (st.phase === DRAFT_PHASE.OUTLINE_RUNNING) h += '<div class="box blue" id="outlineRunning"><b>正在出提纲</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '。</div>';
-    if (st.phase === DRAFT_PHASE.DRAFT_RUNNING) h += '<div class="box blue" id="draftRunning"><b>正在写初稿</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '；已完成并保存 ' + (st.draftParts?.length || 0) + ' / 3 部分。提纲已保留。</div>';
+    if (st.phase === DRAFT_PHASE.DRAFT_RUNNING) h += '<div class="box blue" id="draftRunning"><b>正在写初稿</b>；已用时间 ' + formatDuration((Date.now() - (st.phaseStartedAt || Date.now())) / 1000) + '；已完成并保存 ' + progress.sections + ' / 3 部分、' + progress.saved + ' / ' + progress.total + ' 段。提纲已保留。</div>';
     if (st.fail) h += '<div class="box red" id="draftError"><b>' + esc(st.fail.title || "生成失败") + '。</b>' + esc(st.fail.message) + ' 已有提纲和结果保留。<button type="button" data-act="draftRetry"' + (retry?.ok ? "" : " disabled") + '>重试</button>' + (retry && !retry.ok ? '<span class="small">' + esc(retry.reason) + '</span>' : "") + '</div>';
     h += outlineHtml() + draftHtml() + '</section>';
     return h;
