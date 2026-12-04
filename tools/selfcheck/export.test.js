@@ -1,4 +1,4 @@
-/* 开发自测：报告数据、参考文献、下载状态与重算估算。v0.1。全部模拟。 */
+/* 开发自测：报告数据、参考文献、下载状态与重算估算。v0.2（AC64 双编号）。全部模拟。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildReportData, reportBlocks, blocksToMarkdown, blocksToHtml } from "../../web/app/core/report.js";
@@ -39,6 +39,8 @@ test("报告含主题/对比表、缺口、候选 7 项与评分、研究思路�
   assert.ok(data.files.some(f => f.name === "未纳入.pdf" && !f.included));
   const blocks = reportBlocks(data), md = blocksToMarkdown(blocks);
   for (const s of ["含 AI 生成内容", "主题概览", "研究缺口清单", "候选选题", "研究思路提示", "文献清单", "证据表", "（模拟翻译）英文证据。", "未核实（没有找到对应的已核实摘录）"]) assert.ok(md.includes(s), s);
+  assert.ok(md.includes("来自某篇文献的做法：\\[Q1a\\] \\[A1\\] 第 1 页"), "合法研究思路在 Markdown 同时保留 Q 和文献编号");
+  assert.ok(!md.includes("Q999"), "非法编号不进入报告");
   assert.ok(!md.includes("开题初稿"), "没有初稿时报告没有初稿部分");
   assert.equal(blocksToHtml([{ type: "p", text: "<img onerror=alert(1)>" }]), "<p>&lt;img onerror=alert(1)&gt;</p>");
   assert.ok(!md.includes("mock-key"), "报告不含 Key");
@@ -84,6 +86,10 @@ test("下载适配器：Word/Markdown 都成功才标已导出；失败顶部有
   r = await x.center.retry(); assert.equal(r.ok, true); assert.equal(x.ctx.S.exported, true); assert.equal(x.downloaded.length, 2);
   assert.ok(x.downloaded[0].name.endsWith(".docx")); assert.ok(x.downloaded[1].name.endsWith(".md"));
   const doc = new TextDecoder().decode(unzipStore(x.downloaded[0].data)["word/document.xml"]); assert.match(doc, /含 AI 生成内容/);
+  const md = new TextDecoder("utf-8").decode(x.downloaded[1].data);
+  assert.ok(doc.includes("来自某篇文献的做法：[Q1a] [A1] 第 1 页"), "DOCX 正文保留相同 Q 和文献编号");
+  assert.ok(md.includes("来自某篇文献的做法：\\[Q1a\\] \\[A1\\] 第 1 页"), "Markdown 下载保留相同双编号");
+  assert.ok(!doc.includes("Q999") && !md.includes("Q999"), "非法编号不进入下载");
   x.a.emit("topic-done"); assert.equal(x.ctx.S.exported, false); assert.equal(x.center.shouldWarn(), true);
 });
 

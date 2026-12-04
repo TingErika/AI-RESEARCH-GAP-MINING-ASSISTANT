@@ -1,4 +1,4 @@
-/* 浏览器自测的场景（v0.10，第 6 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
+/* 浏览器自测的场景（v0.11，第 6 步）：像使用者一样从「设置」走到「上传」，把 04 的 P4、P14、P27、P30、P31、ER26、ER42、ER43 各走一遍，
    外加测试报告第 4 节 4 条轻微缺陷的回归（E2 崩溃后马上重开、G 里点勾选框、J 里的页面文字、M 一次选 62 个）。
    J 段（v0.4，第 3 步第二段）走到第 3 步「处理」：正常出卡片、查看原文、处理中改 Key 被锁、停止和继续、停止后改 Key 的确认、
    刷新回来接着做、处理新增的 N 篇、失败和四种出错的文案、重试成功、不带它继续、需识别的篇「等待」加原因、Key 无效自动停下、
@@ -11,7 +11,7 @@
    生成中和重算中的按钮都取真实中间状态，不用恒真断言；另走一遍低证据提示和不相关文献恢复。
    O 段（v0.9）：N17 扫描件与 N06/A9 文字文献真实经 pdf.js 逐页画 PNG、模拟 vision 识别，核停继续/刷新去重/识别原文不标亮并走到候选选题；
    另走空白+单页失败、整篇失败重试和存储不足。所有模型响应都是模拟，普通模式 fetch 仍为 0。
-   P 段（v0.10）：真实下载 Word/Markdown 并读字节；报告/题录预览、失败重试、原生离开确认、重算 dirty、连续证据导航。
+   P 段（v0.11）：真实下载 Word/Markdown 并读字节；报告/题录预览、失败重试、原生离开确认、重算 dirty、连续证据导航；AC64 双编号。
    run.js 调用 run(page, env)；env = { url, samples, fixtures, check, browser }。 */
 
 import fs from "node:fs";
@@ -1129,7 +1129,7 @@ export async function run(page, env) {
       for (let i = 0; i < 30; i++) { if (page.dialogs().some(d => d.type === "beforeunload")) { await page.handleDialog(false); await page.wait(150); console.log("P 取消离开后 IndexedDB：" + JSON.stringify(await readSavedRunP())); return true; } await page.wait(100); }
       return false;
     };
-    check("第 6 步版本为 step6-v0.1", await page.eval("window.fgm.version === 'step6-v0.1'"));
+    check("第 6 步版本为 step6-v0.2", await page.eval("window.fgm.version === 'step6-v0.2'"));
     await resetToStep2(page); await clearPhasesP(); await setMock(page, { file: "", global: "", delay: "0" });
     await upload(page, samples, ["A3", "N06", "W01", "W07"]);
     await clickUntil(page, '[data-act="start"]', "window.fgm.getState().step === 3", 3, 5000);
@@ -1156,10 +1156,14 @@ export async function run(page, env) {
     await clickUntil(page, '#stepper li[data-n="5"]', "window.fgm.getState().step === 5", 2, 4000);
     await page.shot("63-export-step5.png");
     await clickUntil(page, '#stepper li[data-n="6"]', "window.fgm.getState().step === 6", 2, 4000);
+    const ideaCitationP = await page.eval("(function(){ var a=window.fgm.analysisState(); for(var t of a.topics||[]) for(var idea of t.ideas||[]) { var q=(a.quotes||[]).find(function(x){return x.id===idea.quoteId && x.verified!==false}); if(q) return {name:idea.name,id:q.id,code:String(q.key).split('_')[0],docId:q.docId,page:q.page,quote:q.quote}; } return null; })()");
+    const ideaTextP = ideaCitationP ? "[" + ideaCitationP.id + "] [" + ideaCitationP.code + "] 第 " + ideaCitationP.page + " 页" : "";
+    const ideaSourceP = await page.eval("(function(){ var item=Array.from(document.querySelectorAll('#step6 .topic .it')).find(function(el){return el.querySelector('b')?.textContent === " + JSON.stringify(ideaCitationP?.name || "") + " && el.textContent.includes('来自某篇文献的做法');}); var b=item && item.querySelector('[data-act=\"seeAnalysis\"]'); return item && b ? {found:b.dataset.id === " + JSON.stringify(ideaCitationP?.docId || "") + " && b.dataset.quote === " + JSON.stringify(ideaCitationP?.quote || "") + ",text:item.textContent} : {found:false,text:''}; })()");
+    check("AC64：第 6 屏合法研究思路同时显示 Q 编号、文献编号和可回源按钮", !!ideaCitationP && ideaSourceP.found && has(ideaSourceP.text, "[" + ideaCitationP.id + "] [" + ideaCitationP.code + "]") && has(ideaSourceP.text, "第 " + ideaCitationP.page + " 页"), JSON.stringify({ expected: ideaCitationP, rendered: ideaSourceP }));
     await clickUntil(page, "#btnNext", "window.fgm.getState().step === 7", 2, 4000);
     check("第 6 屏不选任何候选，页脚「直接去导出」真实进入第 7 屏；初稿按钮仍禁用", (await st(page)).step === 7 && await page.eval("document.querySelector('#step6').innerHTML === ''") && has(await text(page, "#step7"), "不生成提纲或初稿") && !has(await text(page, "#step7"), "初稿能否用于提交"), "");
     const analysisP = await page.eval("window.fgm.getAnalysis()"), previewP = await text(page, "#step7");
-    check("导出中心的报告预览与当前页面同源：主题、缺口、候选题目和证据表一致", has(previewP, analysisP.topics[0].name) && has(previewP, analysisP.gaps[0].text) && has(previewP, analysisP.topicList[0].title) && has(previewP, "证据表") && has(previewP, "英文翻译") && has(previewP, "含 AI 生成内容"), "");
+    check("导出中心的报告预览与当前页面同源：主题、缺口、候选题目和证据表一致", has(previewP, analysisP.topics[0].name) && has(previewP, analysisP.gaps[0].text) && has(previewP, analysisP.topicList[0].title) && has(previewP, "证据表") && has(previewP, "英文翻译") && has(previewP, "含 AI 生成内容") && !!ideaCitationP && has(previewP, ideaTextP), JSON.stringify(ideaCitationP));
     await page.shot("64-export-center.png"); await page.shotRect("#reportPreview", "65-report-preview.png");
 
     await page.check("#mockDownloadFail", true);
@@ -1171,7 +1175,7 @@ export async function run(page, env) {
     const reportDocP = downloadsP.find(f => f.name === "文献分析报告.docx"), reportMdP = downloadsP.find(f => f.name === "文献分析报告.md");
     check("重试后 Chrome 实际下载 docx 和 md；读取的是保存后的文件字节", !!reportDocP && reportDocP.bytes.length > 1000 && !!reportMdP && reportMdP.bytes.length > 500, downloadsP.map(f => f.name + ":" + f.bytes.length).join(", "));
     const docPartsP = reportDocP ? unzipStore(reportDocP.bytes) : {}, xmlP = docPartsP["word/document.xml"] ? new TextDecoder().decode(docPartsP["word/document.xml"]) : "", mdP = reportMdP ? new TextDecoder("utf-8").decode(reportMdP.bytes) : "";
-    check("下载的报告与页面一致，含主题/对比表/缺口/候选/思路/文献/证据和英文 AI 翻译；无编造初稿", ["主题概览", "研究缺口清单", "候选选题", "研究思路提示", "文献清单", "证据表", "含 AI 生成内容", analysisP.topicList[0].title, analysisP.gaps[0].text].every(s => xmlP.includes(s) && mdP.includes(s)) && mdP.includes("（模拟翻译）") && !mdP.includes("开题初稿"), "docx " + (reportDocP?.bytes.length || 0) + "；md " + (reportMdP?.bytes.length || 0));
+    check("下载的报告与页面一致，含主题/对比表/缺口/候选/思路/文献/证据和英文 AI 翻译；研究思路双编号进入 DOCX/MD；无编造初稿", ["主题概览", "研究缺口清单", "候选选题", "研究思路提示", "文献清单", "证据表", "含 AI 生成内容", analysisP.topicList[0].title, analysisP.gaps[0].text].every(s => xmlP.includes(s) && mdP.includes(s)) && !!ideaCitationP && xmlP.includes(ideaTextP) && mdP.includes("\\[" + ideaCitationP.id + "\\] \\[" + ideaCitationP.code + "\\]") && mdP.includes("（模拟翻译）") && !mdP.includes("开题初稿"), "docx " + (reportDocP?.bytes.length || 0) + "；md " + (reportMdP?.bytes.length || 0) + "；研究思路 " + ideaTextP);
     check("报告 docx/md 不含当前模拟 Key 的任何前缀", reportDocP && reportMdP && !reportDocP.bytes.includes(Buffer.from("mock-k")) && !reportMdP.bytes.includes(Buffer.from("mock-k")), "");
     await page.shot("66-export-success.png");
 

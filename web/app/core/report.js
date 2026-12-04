@@ -1,4 +1,4 @@
-/* 从当前分析状态生成唯一的报告数据，再渲染为安全 Markdown / 预览块。v0.1（TB303、TB304）。 */
+/* 从当前分析状态生成唯一的报告数据，再渲染为安全 Markdown / 预览块。v0.2（TB303、TB304；AC64 研究思路 Q 编号）。 */
 
 import { escapeHtml as esc } from "./util.js";
 import { codeOf, docKey, resolveIdeas } from "./analysis-prompt.js";
@@ -84,7 +84,7 @@ export function reportBlocks(data) {
   for (const group of data.ideas) {
     b.push({ type: "h2", text: group.title });
     for (const idea of group.items) {
-      const source = idea.from === "doc" && idea.quote ? "来自某篇文献的做法：[" + codeOf(idea.quote.key) + "] 第 " + idea.quote.page + " 页" : idea.from === "unverified" ? "未核实（没有找到对应的已核实摘录）" : "AI 的推测";
+      const source = idea.from === "doc" && idea.quote ? "来自某篇文献的做法：[" + idea.quote.id + "] [" + codeOf(idea.quote.key) + "] 第 " + idea.quote.page + " 页" : idea.from === "unverified" ? "未核实（没有找到对应的已核实摘录）" : "AI 的推测";
       b.push({ type: "p", text: idea.name + "：" + idea.text + "（" + source + "）" });
     }
   }
