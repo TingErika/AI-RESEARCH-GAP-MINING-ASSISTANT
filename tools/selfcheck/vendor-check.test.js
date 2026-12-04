@@ -1,4 +1,4 @@
-/* 自测：验证脚本 tools/vendor-check（第 2 步）——花钱上限、「还没有放 Key」就退出、Key 不出现在输出里、dry-run 把流程走一遍 */
+/* 自测：验证脚本 tools/vendor-check（第 2 步）——花钱上限、「还没有放 Key」就退出、Key 不出现在输出里、dry-run 把流程走一遍。v0.2：固定明确北京时间，分别核对非高峰 0.11 与高峰 0.22。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -69,7 +69,8 @@ test("假的接口：Authorization 对了才给返回；模型列表、看图、
   assert.equal(v.usage.prompt_tokens, 1100);
 });
 
-test("dry-run：不发真实请求把 ①②③④ 走一遍，结果里有每一步、每篇的用量和卡片全文，折算到 58 篇的结论，没有 Key", async () => {
+test("dry-run：固定周五 12:00 非高峰，不发真实请求把 ①②③④ 走一遍，结果里有每一步、每篇的用量和卡片全文，折算到 58 篇的结论，没有 Key", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-04T12:00:00+08:00").getTime() });
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-test-"));
   const lines = [];
   const r = await runCheck({ dryRun: true, samplesDir: SAMPLES, outDir, render: false, log: s => lines.push(s) });
@@ -95,12 +96,25 @@ test("dry-run：不发真实请求把 ①②③④ 走一遍，结果里有每�
   assert.equal(r.projection.total58.withinCap, true);
   assert.equal(r.projection.ocr.isEstimate, true);
   assert.equal(r.budget.exhausted, false);
+  assert.equal(r.periodAtStart, "空闲时段");
+  assert.equal(r.projection.period, "空闲时段");
   assert.equal(r.budget.spent, 0.11);
   const s = JSON.stringify(r) + summaryText(r) + lines.join("\n");
   assert.equal(s.includes("dry-run-fake-key"), false);
   assert.equal(s.includes(KEY), false);
   assert.match(summaryText(r), /dry-run/);
   assert.equal(fs.existsSync(path.join(outDir, "N17-page1.png")), false, "没有画图就不存图");
+});
+
+test("dry-run：固定周五 11:10 高峰，同一完整模拟流程精确计费 0.22 元", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-04T11:10:00+08:00").getTime() });
+  const r = await runCheck({ dryRun: true, samplesDir: SAMPLES, outDir: fs.mkdtempSync(path.join(os.tmpdir(), "vc-test-peak-")), render: false, log: () => {} });
+  assert.equal(r.periodAtStart, "高峰时段");
+  assert.equal(r.projection.period, "高峰时段");
+  assert.equal(r.steps.cards.status, "finished");
+  assert.equal(r.budget.exhausted, false);
+  assert.equal(r.budget.spent, 0.22);
+  assert.ok(r.requests.length > 0 && r.requests.every(x => x.ok));
 });
 
 test("花钱上限在流程里管用：上限设得很小，到了就不再发请求，结果里写明原因", async () => {
